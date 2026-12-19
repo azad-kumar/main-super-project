@@ -50,6 +50,34 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+# Macro snapshot (per country) - the pricing engine's bundled fallback.
+# policy_rate / cpi_yoy / unemployment are plausible 2026 values in USD terms.
+MACRO_SNAPSHOT = {
+    "USA":          {"policy_rate": 4.5,  "cpi_yoy": 2.6, "unemployment": 4.1},
+    "India":        {"policy_rate": 6.5,  "cpi_yoy": 4.9, "unemployment": 7.6},
+    "Germany":      {"policy_rate": 2.9,  "cpi_yoy": 2.2, "unemployment": 3.8},
+    "Brazil":       {"policy_rate": 11.5, "cpi_yoy": 4.4, "unemployment": 7.9},
+    "UK":           {"policy_rate": 4.0,  "cpi_yoy": 2.7, "unemployment": 4.4},
+    "France":       {"policy_rate": 3.4,  "cpi_yoy": 2.3, "unemployment": 7.1},
+    "Japan":        {"policy_rate": 0.8,  "cpi_yoy": 1.8, "unemployment": 2.6},
+    "Mexico":       {"policy_rate": 8.5,  "cpi_yoy": 4.1, "unemployment": 2.9},
+    "Australia":    {"policy_rate": 3.85, "cpi_yoy": 2.5, "unemployment": 4.2},
+    "South Africa": {"policy_rate": 7.25, "cpi_yoy": 3.8, "unemployment": 31.8},
+}
+
+
+def write_macro_snapshot() -> None:
+    import json as _json
+
+    out = {
+        country: {**vals, "as_of_date": TODAY.strftime("%Y-%m-%d")}
+        for country, vals in MACRO_SNAPSHOT.items()
+    }
+    path = DB_PATH.parent / "macro_snapshot.json"
+    path.write_text(_json.dumps(out, indent=2))
+    log(f"  macro snapshot -> {path}")
+
+
 def _emi(amount: float, annual_rate: float, months: int) -> float:
     """Monthly payment for a reducing-balance loan."""
     r = annual_rate / 100 / 12
@@ -226,6 +254,7 @@ def main() -> None:
     log(f"  customers={len(customers)} loans={len(loans)} (gen {time.time()-t0:.1f}s)")
     log(f"  default rate={loans['is_default'].mean():.4f}")
     log(f"  active/overdue loans={loans['status'].isin(['active','overdue']).mean():.4f}")
+    write_macro_snapshot()
 
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     if DB_PATH.exists():

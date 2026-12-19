@@ -1,0 +1,108 @@
+"""Unit tests for the pure pricing engine (no DB, no network)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pricing import (
+    DTI_LIMIT,
+    MacroContext,
+    decision,
+    macro_band,
+    principal_for_emi,
+    recommended_amount,
+    recommended_rate,
+    risk_class,
+)
+
+
+def _macro() -> MacroContext:
+    return MacroContext(policy_rate=4.5, cpi_yoy=2.6, unemployment=4.1,
+                       as_of_date="2026-06-30", source="test")
+
+
+def test_rate_monotonic_in_default_probability():
+    m = _macro()
+    rates = [recommended_rate(p, 700, 48, m) for p in (0.0, 0.1, 0.25, 0.4, 0.55, 0.7, 0.9, 1.0)]
+    assert all(a <= b for a, b in zip(rates, rates[1:])), rates
+
+
+def test_rate_strictly_rises_with_risk_when_others_equal():
+    m = _macro()
+    assert recommended_rate(0.05, 700, 36, m) < recommended_rate(0.45, 700, 36, m)
+
+
+def test_rate_within_bounds():
+    m = _macro()
+    for p in (0.0, 0.5, 1.0):
+        for score in (300, 850):
+            r = recommended_rate(p, score, 120, m)
+            assert 1.5 <= r <= 22.0, (p, score, r)
+
+
+def test_higher_score_discounts_rate():
+    m = _macro()
+    assert recommended_rate(0.2, 800, 48, m) < recommended_rate(0.2, 500, 48, m)
+
+
+def test_longer_tenure_raises_rate():
+    m = _macro()
+    assert recommended_rate(0.2, 700, 60, m) > recommended_rate(0.2, 700, 24, m)
+
+
+def test_macro_tightening_raises_rate():
+    loose = MacroContext(2.0, 1.0, 3.0, "t", source="t")
+    tight = MacroContext(6.0, 5.0, 8.0, "t", source="t")
+    assert recommended_rate(0.2, 700, 48, tight) > recommended_rate(0.2, 700, 48, loose)
+
+
+def test_fx_stress_raises_rate():
+    base = MacroContext(4.5, 2.6, 4.0, "t", fx_index=1.0, source="t")
+    stressed = MacroContext(4.5, 2.6, 4.0, "t", fx_index=1.2, source="t")
+    assert recommended_rate(0.2, 700, 48, stressed) > recommended_rate(0.2, 700, 48, base)
+
+
+def _emi(amount: float, annual_rate: float, months: int) -> float:
+    r = annual_rate / 100 / 12
+    return amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
+
+
+def test_amount_respects_dti_cap():
+    income = 4_000
+    existing_emi = 1_000
+    headroom = income * DTI_LIMIT - existing_emi  # 1400
+    amount = recommended_amount(income, existing_emi, 500_000, 48, 700)
+    # the engine prices affordability at 10%; the EMI at 10% must fit headroom
+    emi = _emi(amount, 10.0, 48)
+    assert emi <= headroom + 1e-6, (amount, emi, headroom)
+
+
+def test_amount_zero_when_no_headroom():
+    assert recommended_amount(1_000, 400, 50_000, 48, 700) == 0.0
+
+
+def test_amount_never_exceeds_request_or_score_cap():
+    assert recommended_amount(10_000, 0, 2_000, 48, 800) <= 2_000
+    # poor score band caps at 25k even with huge income
+    assert recommended_amount(50_000, 0, 500_000, 48, 400) <= 25_000
+
+
+def test_score_caps_increase_with_quality():
+    vals = [recommended_amount(50_000, 0, 500_000, 48, s) for s in (400, 600, 700, 820)]
+    assert vals[0] <= vals[1] <= vals[2] <= vals[3], vals
+
+
+def test_risk_class_and_decision_bands():
+    assert risk_class(0.10) == "Low"
+    assert risk_class(0.25) == "Medium"
+    assert risk_class(0.50) == "High"
+    assert decision(0.30) == "approve"
+    assert decision(0.40) == "manual_review"
+    assert decision(0.60) == "decline"
+
+
+def test_macro_band():
+    assert macro_band(400) == "poor"
+    assert macro_band(580) == "fair"
+    assert macro_band(700) == "good"
+    assert macro_band(800) == "excellent"
