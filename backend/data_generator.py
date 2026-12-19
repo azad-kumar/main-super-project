@@ -2,8 +2,10 @@
 Generate a synthetic customer + loan database for the Super Credit Analyst.
 
 Tables written to data/credit_analyst.db:
-  customers  - one row per customer with profile + bureau aggregates
-  loans      - current + historical loans per customer
+  customers - one row per customer with profile + bureau aggregates
+  loans     - current + historical loans per customer
+
+Fully vectorized so generation finishes in seconds for 50k customers / 150k loans.
 
 Usage:
     python data_generator.py
@@ -13,106 +15,71 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "data" / "credit_analyst.db"
 N_CUSTOMERS = 50_000
 SEED = 42
+TODAY = pd.Timestamp("2026-06-30")
 
 # Country -> (states, per-capita monthly income USD median, default risk multiplier)
 COUNTRIES = {
-    "USA": (
-        ["California", "Texas", "New York", "Florida", "Illinois", "Washington", "Ohio", "Georgia"],
-        4200, 1.0,
-    ),
-    "India": (
-        ["Maharashtra", "Karnataka", "Delhi", "Tamil Nadu", "Uttar Pradesh", "Gujarat"],
-        320, 1.25,
-    ),
-    "Germany": (
-        ["Berlin", "Bavaria", "Hamburg", "Hessen", "North Rhine-Westphalia"],
-        4000, 0.85,
-    ),
-    "Brazil": (
-        ["Sao Paulo", "Rio de Janeiro", "Minas Gerais", "Bahia", "Pernambuco"],
-        900, 1.4,
-    ),
-    "UK": (
-        ["England", "Scotland", "Wales", "Northern Ireland"],
-        3800, 0.95,
-    ),
-    "France": (
-        ["Ile-de-France", "Auvergne-Rhone-Alpes", "Occitanie", "Normandy"],
-        3600, 1.0,
-    ),
-    "Japan": (
-        ["Tokyo", "Osaka", "Hokkaido", "Kyoto"],
-        3900, 0.75,
-    ),
-    "Mexico": (
-        ["Mexico City", "Jalisco", "Nuevo Leon", "Baja California"],
-        700, 1.35,
-    ),
-    "Australia": (
-        ["New South Wales", "Victoria", "Queensland", "Western Australia"],
-        4500, 0.9,
-    ),
-    "South Africa": (
-        ["Gauteng", "Western Cape", "KwaZulu-Natal", "Eastern Cape"],
-        750, 1.5,
-    ),
+    "USA": (["California", "Texas", "New York", "Florida", "Illinois", "Washington", "Ohio", "Georgia"], 4200, 1.0),
+    "India": (["Maharashtra", "Karnataka", "Delhi", "Tamil Nadu", "Uttar Pradesh", "Gujarat"], 320, 1.25),
+    "Germany": (["Berlin", "Bavaria", "Hamburg", "Hessen", "North Rhine-Westphalia"], 4000, 0.85),
+    "Brazil": (["Sao Paulo", "Rio de Janeiro", "Minas Gerais", "Bahia", "Pernambuco"], 900, 1.4),
+    "UK": (["England", "Scotland", "Wales", "Northern Ireland"], 3800, 0.95),
+    "France": (["Ile-de-France", "Auvergne-Rhone-Alpes", "Occitanie", "Normandy"], 3600, 1.0),
+    "Japan": (["Tokyo", "Osaka", "Hokkaido", "Kyoto"], 3900, 0.75),
+    "Mexico": (["Mexico City", "Jalisco", "Nuevo Leon", "Baja California"], 700, 1.35),
+    "Australia": (["New South Wales", "Victoria", "Queensland", "Western Australia"], 4500, 0.9),
+    "South Africa": (["Gauteng", "Western Cape", "KwaZulu-Natal", "Eastern Cape"], 750, 1.5),
 }
 COUNTRY_NAMES = list(COUNTRIES.keys())
 
 EDUCATION = ["Primary", "Secondary", "Bachelor", "Master", "PhD"]
-OCCUPATION = [
-    "Engineer", "Doctor", "Teacher", "IT Professional", "Finance",
-    "Skilled Labor", "Civil Servant", "Self-employed", "Artist", "Retired",
-]
+OCCUPATION = ["Engineer", "Doctor", "Teacher", "IT Professional", "Finance",
+              "Skilled Labor", "Civil Servant", "Self-employed", "Artist", "Retired"]
 EMPLOYMENT_STATUS = ["Employed", "Self-employed", "Retired", "Unemployed", "Businessman"]
 GENDERS = ["Male", "Female"]
+EDU_MULT = {"Primary": 0.7, "Secondary": 1.0, "Bachelor": 1.35, "Master": 1.6, "PhD": 1.8}
 
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def _emi(amount: float, annual_rate: float, months: int) -> float:
+    """Monthly payment for a reducing-balance loan."""
+    r = annual_rate / 100 / 12
+    if r == 0:
+        return amount / months
+    return amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
+
+
 def gen_customers(rng: np.random.Generator, n: int) -> pd.DataFrame:
-    country = rng.choice(COUNTRY_NAMES, size=n, p=None)  # uniform
+    country = rng.choice(COUNTRY_NAMES, size=n, p=None)
     state = np.array([rng.choice(COUNTRIES[c][0]) for c in country])
     income_med = np.array([COUNTRIES[c][1] for c in country])
+    risk_mult = np.array([COUNTRIES[c][2] for c in country])
 
     age = np.clip(rng.normal(44, 13, size=n), 18, 82).astype(int)
     gender = rng.choice(GENDERS, size=n, p=[0.55, 0.45])
-
-    edu_prob = [0.12, 0.28, 0.36, 0.17, 0.07]
-    education = rng.choice(EDUCATION, size=n, p=edu_prob)
+    education = rng.choice(EDUCATION, size=n, p=[0.12, 0.28, 0.36, 0.17, 0.07])
     occupation = rng.choice(OCCUPATION, size=n,
                             p=[0.14, 0.08, 0.13, 0.15, 0.11, 0.10, 0.08, 0.10, 0.04, 0.07])
-    emp_prob = [0.42, 0.16, 0.12, 0.14, 0.16]
-    employment_status = rng.choice(EMPLOYMENT_STATUS, size=n, p=emp_prob)
+    employment_status = rng.choice(EMPLOYMENT_STATUS, size=n, p=[0.42, 0.16, 0.12, 0.14, 0.16])
 
-    # Income: lognormal around country median, adjusted by education/employment/age
-    edu_factor = np.array(["Primary", "Secondary", "Bachelor", "Master", "PhD"]).index(
-        [education[i] for i in range(n)]
-    )
-    edu_mult = np.array([0.7, 1.0, 1.35, 1.6, 1.8])[edu_factor]
+    edu_mult = np.array([EDU_MULT[e] for e in education])
     emp_mult = np.select(
-        [
-            (employment_status == "Retired"),
-            (employment_status == "Unemployed"),
-            (employment_status == "Self-employed"),
-        ],
-        [0.8, 0.35, 1.1],
-        default=1.0,
+        [(employment_status == "Retired"), (employment_status == "Unemployed"), (employment_status == "Self-employed")],
+        [0.8, 0.35, 1.1], default=1.0,
     )
     age_mult = np.clip(0.8 + (age - 20) * 0.012, 0.8, 1.9)
     noise = np.exp(rng.normal(0, 0.45, size=n))
     monthly_income = np.round(income_med * edu_mult * emp_mult * age_mult * noise, 2)
 
-    # Credit score 300-850: driven by income, employment, age, country risk + noise
-    risk_mult = np.array([COUNTRIES[c][2] for c in country])
     base_score = (
         520
         + np.clip((np.log(monthly_income + 1) - 4.6) * 45, -60, 90)
@@ -124,116 +91,102 @@ def gen_customers(rng: np.random.Generator, n: int) -> pd.DataFrame:
     )
     credit_score = np.clip(base_score, 300, 850).astype(int)
 
-    df = pd.DataFrame(
-        {
-            "customer_id": np.arange(1, n + 1),
-            "name": [f"Cust_{i:05d}" for i in np.arange(1, n + 1)],
-            "age": age,
-            "gender": gender,
-            "country": country,
-            "state": state,
-            "education": education,
-            "occupation": occupation,
-            "employment_status": employment_status,
-            "monthly_income": monthly_income,
-            "credit_score": credit_score,
-        }
+    return pd.DataFrame({
+        "customer_id": np.arange(1, n + 1),
+        "name": [f"Cust_{i:05d}" for i in np.arange(1, n + 1)],
+        "age": age, "gender": gender, "country": country, "state": state,
+        "education": education, "occupation": occupation,
+        "employment_status": employment_status,
+        "monthly_income": monthly_income, "credit_score": credit_score,
+    })
+
+
+def gen_loans(rng: np.random.Generator, customers: pd.DataFrame):
+    """Vectorized: 1-6 loans per customer, mix of current + historical."""
+    c = customers.set_index("customer_id")
+    n_loans = rng.integers(1, 7, size=len(c))
+    customer_ids = np.repeat(c.index.values, n_loans)
+    m = len(customer_ids)
+    sub = c.loc[customer_ids].reset_index()
+
+    tenures = np.array([12, 24, 36, 48, 60, 84, 120, 180])
+    tenure_p = np.array([0.15, 0.20, 0.20, 0.15, 0.12, 0.08, 0.06, 0.04])
+    tenure = rng.choice(tenures, size=m, p=tenure_p)
+
+    amount = np.round(
+        np.clip(sub["monthly_income"].to_numpy() * rng.uniform(3, 30, size=m), 500, 400_000), -2
     )
-    return df
+    risk01 = (850 - sub["credit_score"].to_numpy()) / 550
+    interest_rate = np.round(
+        np.clip(4.0 + risk01 * 18 + rng.normal(0, 1.0, size=m), 1.5, 24.0), 2
+    )
+    monthly_payment = np.round(
+        np.vectorize(_emi)(amount, interest_rate, tenure), 2
+    )
 
+    # newest loan (j==0) per customer is the "current" one; mark it via group order.
+    is_current = np.zeros(m, dtype=bool)
+    for grp_idx in np.split(np.arange(m), np.cumsum(n_loans)[:-1]):
+        is_current[grp_idx[0]] = True
 
-def _emi(amount: float, annual_rate: float, months: int) -> float:
-    """Monthly payment for a reducing-balance (reducing) loan."""
-    r = annual_rate / 100 / 12
-    if r == 0:
-        return amount / months
-    return amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
+    age_months = np.empty(m, dtype=int)
+    cur_age = rng.integers(0, 30, size=m)
+    hist_age = rng.integers(1, 36, size=m)
+    age_months[is_current] = np.minimum(cur_age[is_current], tenure[is_current])
+    age_months[~is_current] = hist_age[~is_current]
+    disbursed_days = (age_months + np.where(is_current, 0, tenure)) * 30.44
+    disbursed_date = (TODAY - pd.to_timedelta(disbursed_days, unit="D")).strftime("%Y-%m-%d")
 
+    # Outcome / status
+    p_default = 0.04 + risk01 * 0.22
+    defaulted = rng.random(m) < p_default
+    overdue_now = (~defaulted) & is_current & (rng.random(m) < 0.12 * (1 + risk01))
+    paid = ~is_current & ~defaulted
+    active = is_current & ~defaulted & ~overdue_now
 
-def gen_loans(rng: np.random.Generator, customers: pd.DataFrame) -> pd.DataFrame:
-    """1-6 loans per customer; mix of current and historical."""
-    rows = []
-    loan_id = 1
-    today = pd.Timestamp("2026-06-30")
+    status = np.empty(m, dtype=object)
+    status[defaulted] = "defaulted"
+    status[overdue_now] = "overdue"
+    status[paid] = "paid"
+    status[active] = "active"
+    is_default = defaulted.astype(int)
 
-    for _, c in customers.iterrows():
-        n_loans = int(rng.integers(1, 7))  # 1..6
-        active_now = 0
-        outstanding = 0.0
-        max_overdue = 0
-        for j in range(n_loans):
-            is_current = j == 0  # newest loan first, may still be active
-            tenure = int(rng.choice([12, 24, 36, 48, 60, 84, 120, 180], p=[0.15, 0.2, 0.2, 0.15, 0.12, 0.08, 0.06, 0.04]))
-            amount = float(np.clip(c["monthly_income"] * rng.uniform(3, 30), 500, 400_000))
-            amount = round(amount, -2)  # round to nearest 100
-            # Rates: base on risk + country risk premium + macro-ish component
-            risk01 = (850 - c["credit_score"]) / 550
-            base_rate = 4.0 + risk01 * 18 + rng.normal(0, 1.0)
-            interest_rate = float(np.clip(base_rate, 1.5, 24.0))
-            monthly_payment = round(_emi(amount, interest_rate, tenure), 2)
+    balance = np.zeros(m)
+    live = active | overdue_now
+    progress = np.clip(age_months[live] / tenure[live], 0, 1)
+    balance[live] = np.round(np.maximum(amount[live] * (1 - progress), amount[live] * 0.05), 2)
 
-            if is_current:
-                age_months = int(rng.integers(0, min(tenure, 30)))
-                disbursed = today - pd.DateOffset(months=age_months)
-                if age_months >= tenure:
-                    status = "paid"
-                    balance = 0.0
-                else:
-                    balance = round(max(amount * (1 - age_months / tenure), amount * 0.05), 2)
-                    active_now += 1
-                    outstanding += balance
-                    status = "active"
-                    if rng.random() < 0.12 * (1 + risk01):
-                        status = "overdue"
-                        overdue_days = int(rng.integers(7, 90))
-                        max_overdue = max(max_overdue, overdue_days)
-                    else:
-                        overdue_days = 0
-                is_default = 0
-            else:
-                # historical loan: closed before today, older than current
-                age_months = int(rng.integers(1, 36))
-                disbursed = today - pd.DateOffset(months=age_months + tenure)
-                # outcome driven by risk profile
-                p_default = 0.04 + risk01 * 0.22
-                is_default = int(rng.random() < p_default)
-                if is_default:
-                    status = "defaulted"
-                    balance = 0.0
-                    max_overdue = max(max_overdue, int(rng.integers(90, 365)))
-                else:
-                    status = "paid"
-                    balance = 0.0
-                    overdue_days = 0
+    loans = pd.DataFrame({
+        "loan_id": np.arange(1, m + 1),
+        "customer_id": customer_ids,
+        "amount": amount,
+        "interest_rate": interest_rate,
+        "tenure_months": tenure,
+        "disbursed_date": disbursed_date,
+        "status": status,
+        "monthly_payment": monthly_payment,
+        "outstanding_balance": balance,
+        "is_default": is_default,
+    })
 
-            rows.append(
-                {
-                    "loan_id": loan_id,
-                    "customer_id": c["customer_id"],
-                    "amount": amount,
-                    "interest_rate": round(interest_rate, 2),
-                    "tenure_months": tenure,
-                    "disbursed_date": str(disbursed.date()),
-                    "status": status,
-                    "monthly_payment": monthly_payment,
-                    "outstanding_balance": balance,
-                    "is_default": is_default,
-                }
-            )
-            loan_id += 1
-
-    loans = pd.DataFrame(rows)
-
-    # backfill customer bureau aggregates
-    cust = customers.set_index("customer_id")
+    # Backfill customer bureau aggregates
+    cust = c.copy()
     cust["active_loans"] = 0
     cust["total_outstanding"] = 0.0
     cust["max_overdue_days"] = 0
-    for cid, grp in loans.groupby("customer_id"):
-        live = grp[grp["status"].isin(["active", "overdue"])]
-        cust.loc[cid, "active_loans"] = len(live)
-        cust.loc[cid, "total_outstanding"] = round(float(live["outstanding_balance"].sum()), 2)
-        cust.loc[cid, "max_overdue_days"] = int(grp["is_default"].max() * 365)
+    live_df = loans[loans["status"].isin(["active", "overdue"])]
+    agg = live_df.groupby("customer_id").agg(
+        active_loans=("loan_id", "count"),
+        total_outstanding=("outstanding_balance", "sum"),
+    )
+    # cust is indexed by customer_id, so map aggregates directly onto the index
+    cust["active_loans"] = agg["active_loans"].reindex(cust.index, fill_value=0).astype(int)
+    cust["total_outstanding"] = agg["total_outstanding"].reindex(cust.index, fill_value=0.0).round(2)
+    cust["max_overdue_days"] = (
+        loans.groupby("customer_id")["is_default"].max().mul(365)
+        .reindex(cust.index, fill_value=0)
+        .astype(int)
+    )
     return cust.reset_index(), loans
 
 
@@ -241,11 +194,11 @@ def main() -> None:
     log(f"Generating {N_CUSTOMERS} synthetic customers + loans ...")
     rng = np.random.default_rng(SEED)
     customers = gen_customers(rng, N_CUSTOMERS)
+    t0 = time.time()
     customers, loans = gen_loans(rng, customers)
-
-    log(f"  customers={len(customers)} loans={len(loans)}")
+    log(f"  customers={len(customers)} loans={len(loans)} (gen {time.time()-t0:.1f}s)")
     log(f"  default rate={loans['is_default'].mean():.4f}")
-    log(f"  active loans={(loans['status'].isin(['active', 'overdue'])).mean():.4f} of loans")
+    log(f"  active/overdue loans={loans['status'].isin(['active','overdue']).mean():.4f}")
 
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     if DB_PATH.exists():
@@ -254,8 +207,6 @@ def main() -> None:
     with engine.begin() as conn:
         customers.to_sql("customers", conn, if_exists="replace", index=False, chunksize=10_000)
         loans.to_sql("loans", conn, if_exists="replace", index=False, chunksize=10_000)
-        from sqlalchemy import text
-
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_loans_customer ON loans(customer_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_country ON customers(country, state)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_age ON customers(age)"))
