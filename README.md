@@ -1,0 +1,98 @@
+# Super Credit Analyst
+
+An end-to-end credit platform that combines three features:
+
+1. **Loan Evaluation** — a bank staff member fills out an applicant form, the XGBoost
+   risk model decides **approve / manual review / decline**, and the pricing engine
+   recommends the **optimal loan amount** (DTI-capped, credit-score-banded) and the
+   **interest rate** (macro + risk + quality based).
+2. **AI Portfolio Dashboard** — org-level KPIs and charts with live multi-dimensional
+   filters (country → state cascade, age range, risk class, loan status, date range).
+3. **AI Analyst Chat** — ask the model about any evaluation, answered by an LLM
+   (Inception Labs `mercury-3`, OpenAI-compatible endpoint). Falls back to a
+   deterministic template when no LLM key is configured.
+
+## Data
+The app ships with a **synthetic** customers + loans database (50k customers, ~174k
+loans, ~10% default rate). Regenerate it with:
+
+```bash
+python backend/data_generator.py
+```
+
+This writes `backend/data/credit_analyst.db` and `backend/data/macro_snapshot.json`.
+The default labels are produced by a hidden latent-risk formula (credit quality +
+debt load + past delinquency + country risk), so the XGBoost model has a real signal
+to learn — ROC-AUC ~0.95 on the held-out 20%.
+
+## Tech stack
+- **Backend:** Python 3.11 · FastAPI · SQLAlchemy · SQLite · pandas · XGBoost · joblib
+- **Frontend:** React 19 · Vite · Tailwind v4 · Recharts · Zustand
+- **LLM:** Inception Labs `mercury-3` (OpenAI-compatible; same as the data-analyzer project)
+
+## Quick start
+
+### 1. Backend
+```bash
+cd main_super_project
+python -m venv .venv && .venv\Scripts\activate        # Windows
+pip install -r backend/requirements.txt
+python backend/data_generator.py                        # build the DB + macro snapshot
+python backend/train_model.py                           # train XGBoost -> backend/models/
+python -m pytest backend/tests -q                       # run pricing tests
+uvicorn app:app --app-dir backend --port 8000           # start the API
+```
+API docs: <http://localhost:8000/docs>
+
+### 2. Frontend
+```bash
+cd main_super_project/frontend
+npm install
+npm run dev                                             # http://localhost:5173 (proxies /api -> :8000)
+```
+
+### 3. (Optional) Enable the AI chat
+Copy your Inception Labs key into `backend/.env`:
+```
+INCEPTION_API_KEY=sk_...
+```
+Without it, the chat panel still works using a template fallback.
+
+## API
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/loan/evaluate` | Risk decision + recommended amount/rate + macro used |
+| GET | `/api/dashboard/kpis` | Portfolio KPIs (filterable) |
+| GET | `/api/dashboard/series` | Charts: risk mix, NPL by country, disbursement trend |
+| GET | `/api/dashboard/filters/meta` | Country/state/status option lists |
+| POST | `/api/chat` | AI analyst answer |
+
+All dashboard endpoints accept optional query filters: `country`, `state`,
+`age_min`, `age_max`, `risk_class` (Low/Medium/High), `status`, `from_date`, `to_date`.
+
+## Risk-class business rule
+```
+High   : credit_score < 550 OR max_overdue_days >= 90
+Medium : credit_score < 680 OR max_overdue_days >= 30
+Low    : credit_score >= 700 AND max_overdue_days < 30
+```
+
+## Layout
+```
+main_super_project/
+├── backend/
+│   ├── app.py            # FastAPI entry
+│   ├── db.py             # engine + schema
+│   ├── data_generator.py # synthetic customers + loans + macro snapshot
+│   ├── train_model.py    # XGBoost training -> models/
+│   ├── model_loader.py   # load artifacts + predict_application()
+│   ├── pricing.py        # pure amount + rate engine
+│   ├── llm.py            # Inception Labs client (mercury-3)
+│   ├── api_loan.py       # POST /api/loan/evaluate
+│   ├── api_dashboard.py  # GET /api/dashboard/*
+│   ├── api_chat.py       # POST /api/chat
+│   └── tests/            # pytest for the pricing engine
+├── frontend/             # Vite React app
+└── .venv/                # Python env (gitignored)
+```
