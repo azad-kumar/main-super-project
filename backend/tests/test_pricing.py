@@ -106,3 +106,59 @@ def test_macro_band():
     assert macro_band(580) == "fair"
     assert macro_band(700) == "good"
     assert macro_band(800) == "excellent"
+
+
+def _emi_at(amount: float, annual_rate: float, months: int) -> float:
+    r = annual_rate / 100 / 12
+    return amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
+
+
+def test_amount_dti_consistent_at_reference_rate():
+    """The recommended amount's EMI at the rate it's priced with must stay
+    within the DTI headroom (regression: was priced at a hardcoded 10%)."""
+    from pricing import _tenure_factor
+
+    income, existing, tenure = 4_000, 500, 48
+    for ref_rate in (4.0, 10.0, 18.0, 22.0):
+        amount = recommended_amount(income, existing, 500_000, tenure, 800,
+                                    reference_rate=ref_rate)
+        headroom = income * DTI_LIMIT - existing
+        assert _emi_at(amount, ref_rate, tenure) <= headroom * _tenure_factor(tenure) + 1e-6
+
+
+def test_tenure_factor_respects_floor():
+    from pricing import _tenure_factor
+
+    for t in (1, 6, 11, 12, 24):
+        assert _tenure_factor(t) >= 0.6 - 1e-9, (t, _tenure_factor(t))
+
+
+def test_load_macro_fallback_when_snapshot_missing(monkeypatch):
+    import pricing
+
+    monkeypatch.setattr(
+        pricing, "MACRO_SNAPSHOT_PATH",
+        type(pricing.MACRO_SNAPSHOT_PATH)(str(pricing.ROOT / "data" / "does_not_exist.json")),
+    )
+    ctx = pricing.load_macro("USA")
+    assert ctx.source == "fallback:hardcoded-defaults"
+    assert ctx.policy_rate == 4.0
+
+
+def test_load_macro_unknown_country_gives_blend():
+    import pricing
+
+    ctx = pricing.load_macro("Atlantis")
+    assert ctx.source == "snapshot:global-blend"
+    assert ctx.policy_rate > 0
+
+
+def test_fetch_live_fx_falls_back_to_neutral(monkeypatch):
+    import httpx
+    import pricing
+
+    def _raise(*a, **k):
+        raise OSError("network down")
+
+    monkeypatch.setattr(httpx, "get", _raise)
+    assert pricing.fetch_live_fx() == 1.0

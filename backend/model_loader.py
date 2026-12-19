@@ -24,6 +24,13 @@ _loaded_in = time.time() - _t0
 NUM_COLS = [c for c in num_imputer.feature_names_in_]
 CAT_COLS = [c for c in cat_imputer.feature_names_in_]
 
+# Per-column mode from the cat imputer: fallback for values never seen in
+# training (e.g. a new country/state in the bank form) so LabelEncoder does
+# not crash on an unknown class.
+_CAT_MODES = {
+    col: v for col, v in zip(CAT_COLS, cat_imputer.statistics_)
+}
+
 
 def predict_application(form: dict) -> dict:
     """Run the loan-evaluation model on a raw application-form dict.
@@ -47,7 +54,10 @@ def predict_application(form: dict) -> dict:
             cats[col] = s.mask(missing, "NA")
     for col, enc in label_encoders.items():
         if col in cats.columns:
-            cats[col] = enc.transform(cats[col].astype(str))
+            known = set(enc.classes_)
+            vals = cats[col].astype(str)
+            cats[col] = vals.map(lambda v: v if v in known else _CAT_MODES.get(col, "NA"))
+            cats[col] = enc.transform(cats[col])
     prepared = row
     prepared[CAT_COLS] = cats
     prepared = prepared[feature_columns]

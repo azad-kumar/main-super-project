@@ -123,7 +123,8 @@ def kpis(
              risk_class=risk_class, status=status, from_date=from_date, to_date=to_date)
     cust_from, cust_where, cust_params = _join(f, use_loan_filters=False)
     loan_from, loan_where, loan_params = _join(f, use_loan_filters=True)
-    # loan_where already includes loan-level (status/date) + customer clauses.
+    # loan_where carries ALL conditions (customer + loan-level status/date),
+    # so every KPI below is internally consistent with the active filters.
     live_cond = "l.status in ('active','overdue')" + _and_kw(loan_where)
     all_cond = "l.status != 'cancelled'" + _and_kw(loan_where)
 
@@ -150,7 +151,7 @@ def kpis(
             all_loans = conn.execute(
                 text(f"""
                     select count(*),
-                           coalesce(sum(case when l.status='defaulted' then 1 else 0 end),0)
+                           coalesce(sum(case when l.is_default=1 then 1 else 0 end),0)
                     {loan_from} where {all_cond}
                 """), loan_params,
             ).fetchone()
@@ -161,7 +162,7 @@ def kpis(
                     {loan_from}
                     where l.status in ('active','overdue')
                       and (c.credit_score < 680 or c.max_overdue_days >= 30)
-                """ + _and_kw(cust_where)),
+                """ + _and_kw(loan_where)),
                 loan_params,
             ).fetchone()
 
@@ -199,7 +200,9 @@ def series(
              risk_class=risk_class, status=status, from_date=from_date, to_date=to_date)
     loan_from, loan_where, loan_params = _join(f, use_loan_filters=True)
     live_cond = "l.status in ('active','overdue')" + _and_kw(loan_where)
-    trend_cond = "l.disbursed_date >= date('now','start of month','-23 months')" + _and_kw(loan_where)
+    # Trend honors the user's date filters; no hardcoded window, so historical
+    # windows return data instead of an empty chart.
+    trend_cond = "l.status != 'cancelled'" + _and_kw(loan_where)
 
     def run() -> dict:
         with engine.connect() as conn:

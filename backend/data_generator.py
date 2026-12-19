@@ -264,6 +264,7 @@ def main() -> None:
         customers.to_sql("customers", conn, if_exists="replace", index=False, chunksize=10_000)
         loans.to_sql("loans", conn, if_exists="replace", index=False, chunksize=10_000)
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_loans_customer ON loans(customer_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_loans_disbursed ON loans(disbursed_date)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_country ON customers(country, state)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_age ON customers(age)"))
     log(f"Done -> {DB_PATH}")

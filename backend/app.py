@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api_loan import router as loan_router
 from api_dashboard import router as dashboard_router
 from api_chat import router as chat_router
+from db import init_schema
 
 # db.py prints a banner on import; silence SQLAlchemy echo noise
 logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
@@ -27,6 +28,11 @@ app = FastAPI(
     description="Loan evaluation, portfolio dashboard, pricing & AI assistant",
     version="1.0",
 )
+
+# Ensure the schema exists even if the DB file is fresh/renamed (idempotent:
+# CREATE TABLE IF NOT EXISTS), so pointing CREDIT_ANALYST_DATABASE_URL at an
+# empty SQLite/Postgres does not produce 'no such table' 500s.
+init_schema()
 
 # Allow the Vite dev server (or any dev origin) to call the API.
 app.add_middleware(
