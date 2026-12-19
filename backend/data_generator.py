@@ -91,6 +91,13 @@ def gen_customers(rng: np.random.Generator, n: int) -> pd.DataFrame:
     )
     credit_score = np.clip(base_score, 300, 850).astype(int)
 
+    # Past delinquency history: a PAST-payment-behavior attribute driven by
+    # credit risk, NOT by any specific loan's outcome. Most customers have no
+    # history; the riskier the profile, the deeper the historical overdue.
+    risk_hist = (850 - credit_score) / 550
+    hist_depth = rng.poisson(0.4 + risk_hist * 6.0, size=n) * rng.integers(1, 120, size=n)
+    max_overdue_days = np.where(rng.random(n) < 0.15 + risk_hist * 0.55, np.clip(hist_depth, 1, 365), 0)
+
     return pd.DataFrame({
         "customer_id": np.arange(1, n + 1),
         "name": [f"Cust_{i:05d}" for i in np.arange(1, n + 1)],
@@ -98,6 +105,7 @@ def gen_customers(rng: np.random.Generator, n: int) -> pd.DataFrame:
         "education": education, "occupation": occupation,
         "employment_status": employment_status,
         "monthly_income": monthly_income, "credit_score": credit_score,
+        "max_overdue_days": max_overdue_days.astype(int),
     })
 
 
@@ -137,18 +145,35 @@ def gen_loans(rng: np.random.Generator, customers: pd.DataFrame):
     disbursed_days = (age_months + np.where(is_current, 0, tenure)) * 30.44
     disbursed_date = (TODAY - pd.to_timedelta(disbursed_days, unit="D")).strftime("%Y-%m-%d")
 
-    # Outcome / status
-    p_default = 0.04 + risk01 * 0.22
-    defaulted = rng.random(m) < p_default
-    overdue_now = (~defaulted) & is_current & (rng.random(m) < 0.12 * (1 + risk01))
+    # Latent risk at disbursement: credit quality + debt load + past
+    # delinquency history + country risk. Outcome is nearly deterministic
+    # (default if latent risk above the 90th percentile) with mild noise,
+    # which is how real credit datasets behave — it keeps the default rate
+    # ~10% and gives the XGBoost model a learnable signal.
+    emi = monthly_payment
+    dti_frac = emi / np.maximum(sub["monthly_income"].to_numpy(), 1.0)
+    past_overdue = sub["max_overdue_days"].to_numpy().astype(float)
+    country_risk = np.array([COUNTRIES[c][2] for c in sub["country"]])
+    latent = (
+        -(sub["credit_score"].to_numpy() - 500) / 350.0
+        + np.clip(dti_frac - 0.2, -0.1, 1.5) * 0.9
+        + np.minimum(past_overdue, 365) / 365.0 * 0.8
+        + (country_risk - 0.75) * 0.35
+        + rng.normal(0, 0.4, m)
+    )
+    threshold = np.percentile(latent, 90)
+    defaulted = latent > threshold
+    overdue_now = defaulted & is_current
+    matured = is_current & ~defaulted & (age_months >= tenure)
+    active = is_current & ~defaulted & ~matured
     paid = ~is_current & ~defaulted
-    active = is_current & ~defaulted & ~overdue_now
 
     status = np.empty(m, dtype=object)
-    status[defaulted] = "defaulted"
+    status[defaulted & ~is_current] = "defaulted"
     status[overdue_now] = "overdue"
-    status[paid] = "paid"
+    status[matured] = "paid"
     status[active] = "active"
+    status[paid] = "paid"
     is_default = defaulted.astype(int)
 
     balance = np.zeros(m)
@@ -173,20 +198,22 @@ def gen_loans(rng: np.random.Generator, customers: pd.DataFrame):
     cust = c.copy()
     cust["active_loans"] = 0
     cust["total_outstanding"] = 0.0
-    cust["max_overdue_days"] = 0
+    # max_overdue_days already carries the customer's PAST history from
+    # gen_customers; add this loan's current overdue days if it's overdue now.
+    cust["max_overdue_days"] = cust["max_overdue_days"].fillna(0).astype(int)
+    now_overdue = loans[loans["status"] == "overdue"].copy()
+    now_overdue["cur_days"] = now_overdue["outstanding_balance"].map(lambda b: 30)  # ~1 payment cycle
+    cust.loc[cust.index.isin(now_overdue["customer_id"]), "max_overdue_days"] = np.maximum(
+        cust["max_overdue_days"],
+        now_overdue.groupby("customer_id")["cur_days"].max().reindex(cust.index, fill_value=0),
+    )
     live_df = loans[loans["status"].isin(["active", "overdue"])]
     agg = live_df.groupby("customer_id").agg(
         active_loans=("loan_id", "count"),
         total_outstanding=("outstanding_balance", "sum"),
     )
-    # cust is indexed by customer_id, so map aggregates directly onto the index
     cust["active_loans"] = agg["active_loans"].reindex(cust.index, fill_value=0).astype(int)
     cust["total_outstanding"] = agg["total_outstanding"].reindex(cust.index, fill_value=0.0).round(2)
-    cust["max_overdue_days"] = (
-        loans.groupby("customer_id")["is_default"].max().mul(365)
-        .reindex(cust.index, fill_value=0)
-        .astype(int)
-    )
     return cust.reset_index(), loans
 
 
