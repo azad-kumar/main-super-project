@@ -1,0 +1,55 @@
+"""
+FastAPI entrypoint for the Super Credit Analyst backend.
+
+Run:
+    uvicorn app:app --reload --port 8000
+
+Routers:
+  /api/loan/evaluate       POST  loan decision + recommended amount/rate
+  /api/dashboard/kpis      GET   portfolio KPIs (filterable)
+  /api/dashboard/series    GET   charts (filterable)
+  /api/dashboard/filters/meta GET  filter option lists
+  /api/chat                POST  AI analyst assistant
+"""
+import logging
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from api_loan import router as loan_router
+from api_dashboard import router as dashboard_router
+from api_chat import router as chat_router
+
+# db.py prints a banner on import; silence SQLAlchemy echo noise
+logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+
+app = FastAPI(
+    title="Super Credit Analyst",
+    description="Loan evaluation, portfolio dashboard, pricing & AI assistant",
+    version="1.0",
+)
+
+# Allow the Vite dev server (or any dev origin) to call the API.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(loan_router)
+app.include_router(dashboard_router)
+app.include_router(chat_router)
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok", "title": "Super Credit Analyst"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=True)
