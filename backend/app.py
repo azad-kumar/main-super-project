@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api_loan import router as loan_router
 from api_dashboard import router as dashboard_router
 from api_chat import router as chat_router
+from loan_tracking import router as loan_tracking_router, seed_demo_installments
 from db import init_schema
 
 # db.py prints a banner on import; silence SQLAlchemy echo noise
@@ -48,6 +49,16 @@ app.add_middleware(
 app.include_router(loan_router)
 app.include_router(dashboard_router)
 app.include_router(chat_router)
+app.include_router(loan_tracking_router)
+
+
+@app.on_event("startup")
+def initialize_loan_tracking() -> None:
+    seeded = seed_demo_installments()
+    if seeded:
+        logging.getLogger(__name__).info(
+            "Seeded %s demo loan installments for DPD monitoring", seeded
+        )
 
 
 @app.get("/health")

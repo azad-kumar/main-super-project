@@ -11,6 +11,9 @@ An end-to-end credit platform that combines three features:
 3. **AI Analyst Chat** — ask the model about any evaluation, answered by an LLM
    (Inception Labs `mercury-3`, OpenAI-compatible endpoint). Falls back to a
    deterministic template when no LLM key is configured.
+4. **Loan Tracking** — track installment schedules and payments, calculate DPD
+   from the oldest unpaid installment, and classify accounts as Standard,
+   SMA-0, SMA-1, SMA-2, or NPA.
 
 ## Data
 The app ships with a **synthetic** customers + loans database (50k customers, ~174k
@@ -81,6 +84,18 @@ Without it, the chat panel still works using a template fallback.
 | GET | `/api/dashboard/series` | Charts: risk mix, NPL by country, disbursement trend |
 | GET | `/api/dashboard/filters/meta` | Country/state/status option lists |
 | POST | `/api/chat` | AI analyst answer |
+| GET | `/api/loans/tracking/summary` | DPD bucket counts and balances |
+| GET | `/api/loans/tracking` | Searchable/paginated live-account tracking |
+| GET | `/api/loans/tracking/{loan_id}` | Installment and payment history |
+| POST | `/api/loans/tracking/{loan_id}/payments` | Record a payment against due installments |
+
+The portfolio dashboard includes a DPD asset-classification chart. The
+**Loan Tracking** tab shows the ladder, account-level DPD, schedule, and
+payment history. The supplied synthetic portfolio is initialized with
+demonstration installment schedules; recording a payment appends a payment
+ledger entry and updates the installment and loan balance. The displayed
+SMA/NPA ladder is jurisdiction-dependent and should be configured to the
+applicable regulator before production use.
 
 All dashboard endpoints accept optional query filters: `country`, `state`,
 `age_min`, `age_max`, `risk_class` (Low/Medium/High), `status`, `from_date`, `to_date`.

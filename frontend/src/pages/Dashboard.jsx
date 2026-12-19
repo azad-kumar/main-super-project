@@ -16,6 +16,7 @@ export default function Dashboard() {
   const [meta, setMeta] = useState(null)
   const [kpis, setKpis] = useState(null)
   const [series, setSeries] = useState(null)
+  const [assetSummary, setAssetSummary] = useState(null)
   const [loading, setLoading] = useState(false)
 
   const activeFilters = useMemo(
@@ -30,11 +31,16 @@ export default function Dashboard() {
   useEffect(() => {
     let alive = true
     setLoading(true)
-    Promise.all([api.kpis(f), api.series(f)])
-      .then(([k, s]) => {
+    Promise.all([
+      api.kpis(f),
+      api.series(f),
+      api.trackingSummary({ country: f.country, state: f.state }),
+    ])
+      .then(([k, s, assets]) => {
         if (!alive) return
         setKpis(k)
         setSeries(s)
+        setAssetSummary(assets)
       })
       .finally(() => alive && setLoading(false))
     return () => { alive = false }
@@ -92,6 +98,50 @@ export default function Dashboard() {
         <Tile label="Avg overdue days" value={kpis ? kpis.avg_overdue_days : '—'} sub="customer history" />
         <Tile label="Customers in scope" value={kpis ? kpis.customers_in_scope.toLocaleString() : '—'} sub={loading ? 'loading…' : 'filtered population'} />
       </div>
+
+      <Panel title="Days-past-due asset classification">
+        <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={assetSummary?.buckets || []} layout="vertical" margin={{ left: 18, right: 24 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+              <XAxis type="number" tick={{ fill: '#64748b', fontSize: 10 }} allowDecimals={false} />
+              <YAxis type="category" dataKey="label" width={90} tick={{ fill: '#cbd5e1', fontSize: 11 }} />
+              <Tooltip
+                formatter={(v, name) => [
+                  name === 'loan_count' ? Number(v).toLocaleString() : fmtMoney(v),
+                  name === 'loan_count' ? 'Loans' : 'Outstanding balance',
+                ]}
+              />
+              <Bar dataKey="loan_count" name="loan_count" radius={[0, 4, 4, 0]}>
+                {(assetSummary?.buckets || []).map((bucket) => (
+                  <Cell key={bucket.code} fill={
+                    bucket.code === 'npa' ? '#f43f5e'
+                      : bucket.code === 'sma_2' ? '#f97316'
+                        : bucket.code === 'sma_1' ? '#f59e0b'
+                          : bucket.code === 'sma_0' ? '#38bdf8'
+                            : '#10b981'
+                  } />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+          <div className="space-y-3">
+            <div className="rounded-lg border border-rose-500/20 bg-rose-500/5 p-3">
+              <p className="text-xs uppercase tracking-wide text-rose-300">NPA outstanding</p>
+              <p className="mt-1 text-xl font-bold">{assetSummary ? fmtMoney(assetSummary.npa_balance) : '—'}</p>
+              <p className="text-xs text-slate-400">{assetSummary?.npa_count?.toLocaleString() ?? '—'} accounts over 90 DPD</p>
+            </div>
+            <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
+              <p className="text-xs uppercase tracking-wide text-amber-300">Overdue installments</p>
+              <p className="mt-1 text-xl font-bold">{assetSummary ? fmtMoney(assetSummary.overdue_balance) : '—'}</p>
+              <p className="text-xs text-slate-400">Arrears across tracked live loans</p>
+            </div>
+            <p className="text-xs leading-5 text-slate-500">
+              DPD follows the oldest unpaid installment. 0 = Standard; 1–30 = SMA-0; 31–60 = SMA-1; 61–90 = SMA-2; over 90 = NPA.
+            </p>
+          </div>
+        </div>
+      </Panel>
 
       {/* Charts */}
       <div className="grid gap-4 lg:grid-cols-3">

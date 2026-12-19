@@ -51,6 +51,29 @@ export const api = {
 
   filterMeta: () => req('/api/dashboard/filters/meta'),
 
+  trackingSummary: (filters = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(filters).filter(([, v]) => v).map(([k, v]) => [k, String(v)])
+    ).toString()
+    return req(`/api/loans/tracking/summary${qs ? `?${qs}` : ''}`)
+  },
+
+  trackedLoans: (filters = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(filters).filter(([, v]) => v !== undefined && v !== null && v !== '')
+        .map(([k, v]) => [k, String(v)])
+    ).toString()
+    return req(`/api/loans/tracking${qs ? `?${qs}` : ''}`)
+  },
+
+  trackingDetail: (loanId) => req(`/api/loans/tracking/${loanId}`),
+
+  recordLoanPayment: (loanId, payment) =>
+    req(`/api/loans/tracking/${loanId}/payments`, {
+      method: 'POST',
+      body: JSON.stringify(payment),
+    }),
+
   chat: (question, context) =>
     req('/api/chat', {
       method: 'POST',

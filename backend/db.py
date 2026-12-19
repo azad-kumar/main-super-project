@@ -11,7 +11,18 @@ Never hardcode credentials in source files.
 import os
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import (
+    Column,
+    Date,
+    Float,
+    Integer,
+    Index,
+    MetaData,
+    String,
+    Table,
+    UniqueConstraint,
+    create_engine,
+)
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SQLITE_URL = "sqlite:///" + str((ROOT / "data" / "credit_analyst.db").as_posix())
@@ -19,6 +30,34 @@ DEFAULT_SQLITE_URL = "sqlite:///" + str((ROOT / "data" / "credit_analyst.db").as
 DATABASE_URL = os.environ.get("CREDIT_ANALYST_DATABASE_URL", DEFAULT_SQLITE_URL)
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+tracking_metadata = MetaData()
+
+loan_installments = Table(
+    "loan_installments",
+    tracking_metadata,
+    Column("installment_id", Integer, primary_key=True, autoincrement=True),
+    Column("loan_id", Integer, nullable=False),
+    Column("installment_number", Integer, nullable=False),
+    Column("due_date", Date, nullable=False),
+    Column("amount_due", Float, nullable=False),
+    Column("amount_paid", Float, nullable=False, default=0.0),
+    Column("status", String(16), nullable=False, default="scheduled"),
+    UniqueConstraint("loan_id", "installment_number", name="uq_loan_installment_number"),
+)
+Index("idx_loan_installments_due", loan_installments.c.loan_id, loan_installments.c.due_date)
+
+Table(
+    "loan_payments",
+    tracking_metadata,
+    Column("payment_id", Integer, primary_key=True, autoincrement=True),
+    Column("loan_id", Integer, nullable=False),
+    Column("paid_at", Date, nullable=False),
+    Column("amount", Float, nullable=False),
+    Column("reference", String(120)),
+    Column("applied_principal", Float, nullable=False, default=0.0),
+    Column("applied_interest", Float, nullable=False, default=0.0),
+    Column("created_at", String(40), nullable=False),
+)
 
 
 def init_schema() -> None:
@@ -84,6 +123,7 @@ def init_schema() -> None:
         for stmt in ddl:
             conn.execute(__import__("sqlalchemy").text(stmt))
         conn.commit()
+    tracking_metadata.create_all(engine)
 
 
 def get_engine():
