@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Databases & models (regenerable artifacts)
+backend/data/*.db
+backend/models/*.pkl
+backend/models/*.json
+
+# Env / secrets
+.env
+.env.local
+*.key
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test caches
+.pytest_cache/
+*.log
