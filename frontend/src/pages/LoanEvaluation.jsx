@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { useLoanForm } from '../lib/store'
 import { useFilters } from '../lib/store'
+import AmortizationSchedule from '../components/AmortizationSchedule'
+import LTVBadge from '../components/LTVBanner'
+import RateSensitivityTable from '../components/RateSensitivityTable'
 
 const DECISION_STYLE = {
   approve: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
@@ -185,36 +188,28 @@ export default function LoanEvaluation() {
               </div>
             </div>
 
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+              <p className="mb-1 font-semibold text-slate-300">Soft LTV</p>
+              <LTVBadge ltv={softLTV(result.requested_amount, result.monthly_income)} />
+            </div>
+
+            <AmortizationSchedule
+              amount={result.requested_amount}
+              annualRate={result.recommended_rate}
+              tenureMonths={result.requested_tenure_months}
+              earlyDefaultMonth={result.risk_class === 'High' ? 12 : null}
+            />
+
+            <RateSensitivityTable
+              amount={result.requested_amount}
+              tenureMonths={result.requested_tenure_months}
+            />
+
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
               <p className="mb-1 font-semibold text-slate-300">Macro input ({result.macro_used.country}, as of {result.macro_used.as_of_date})</p>
               <p>
                 Policy {result.macro_used.policy_rate}% · CPI {result.macro_used.cpi_yoy}% · Unemployment {result.macro_used.unemployment}% · FX {result.macro_used.fx_index} · {result.macro_used.source}
               </p>
-            </div>
-
-            {/* AI chat */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                AI Analyst <span className="ml-2 rounded bg-slate-800 px-2 py-0.5 text-[10px] normal-case">Inception Labs · mercury-3</span>
-              </p>
-              <textarea
-                className={inputCls + ' mb-2 h-16 resize-none'}
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                placeholder="Ask the analyst about this decision…"
-              />
-              <button
-                onClick={ask}
-                disabled={chatBusy}
-                className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
-              >
-                {chatBusy ? 'Thinking…' : 'Ask'}
-              </button>
-              {chat && (
-                <div className="mt-3 whitespace-pre-line rounded-lg border border-slate-800 bg-slate-950 p-3 text-sm text-slate-200">
-                  {chat.answer}
-                </div>
-              )}
             </div>
           </>
         )}
