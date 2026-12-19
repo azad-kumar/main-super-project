@@ -1,0 +1,7 @@
+services:
+  super-credit-analyst:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - CREDIT_ANALYST_DATABASE_URL=sqlite:////app/backend/data/credit_analyst.db
