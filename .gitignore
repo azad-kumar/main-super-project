@@ -4,10 +4,9 @@ __pycache__/
 .venv/
 venv/
 
-# Databases & models (regenerable artifacts)
-backend/data/*.db
-backend/models/*.pkl
-backend/models/*.json
+# Databases, models, snapshots (regenerable artifacts)
+backend/data/
+backend/models/
 
 # Env / secrets
 .env
