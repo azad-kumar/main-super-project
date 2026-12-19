@@ -56,6 +56,26 @@ def init_schema() -> None:
             is_default       INTEGER NOT NULL DEFAULT 0
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS decision_audit (
+            decision_id INTEGER PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            applicant_name TEXT,
+            customer_id INTEGER,
+            model_version TEXT NOT NULL,
+            requested_amount REAL NOT NULL,
+            recommended_amount REAL NOT NULL,
+            default_probability REAL NOT NULL,
+            risk_class TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            decision_reasons TEXT,
+            credit_score INTEGER,
+            monthly_income REAL,
+            max_overdue_days INTEGER,
+            country TEXT,
+            state TEXT
+        )
+        """,
         "CREATE INDEX IF NOT EXISTS idx_loans_customer ON loans(customer_id)",
         "CREATE INDEX IF NOT EXISTS idx_loans_disbursed ON loans(disbursed_date)",
         "CREATE INDEX IF NOT EXISTS idx_customers_country ON customers(country, state)",

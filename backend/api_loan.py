@@ -1,4 +1,7 @@
 """POST /api/loan/evaluate - loan decision + recommended amount/rate."""
+import json
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -26,8 +29,12 @@ class LoanApplication(BaseModel):
     active_loans: int = Field(default=0, ge=0)
     total_outstanding: float = Field(default=0.0, ge=0.0)
     max_overdue_days: int = Field(default=0, ge=0)
-    requested_amount: float = Field(gt=0)
+    requested_amount: float = Field(gt=0, le=100_000_000)
     requested_tenure_months: int = Field(default=48, ge=1, le=240)
+
+
+class BatchLoanApplications(BaseModel):
+    applications: list[LoanApplication] = Field(min_length=1, max_length=500)
 
 
 @router.post("/evaluate")
@@ -80,7 +87,17 @@ def evaluate(body: LoanApplication):
             )
 
     result = predict_application(form)
-    proba = result["default_probability"]
+    proba = pricing.affordability_adjusted_probability(
+        result["default_probability"],
+        form,
+    )
+    probability_details = pricing.affordability_probability_details(
+        result["default_probability"],
+        form,
+    )
+    result["default_probability"] = proba
+    result["risk_class"] = pricing.risk_class(proba)
+    result["decision"] = pricing.decision(proba)
 
     # Pricing: optimal amount (DTI-capped, score-banded) and risk/macro rate
     macro = pricing.load_macro(body.country)
@@ -105,11 +122,20 @@ def evaluate(body: LoanApplication):
         credit_score=form["credit_score"],
         reference_rate=recommended_rate,
     )
+    guardrails = pricing.application_guardrails(
+        default_probability=proba,
+        form=form,
+        recommended_amount=recommended_amount,
+    )
 
-    return {
+    response = {
         "customer_id": body.customer_id,
         "name": body.name,
         **result,
+        "risk_class": guardrails["risk_class"],
+        "decision": guardrails["decision"],
+        "decision_reasons": guardrails["reasons"],
+        "probability_details": probability_details,
         "existing_monthly_emi": round(existing_emi, 2),
         "recommended_amount": recommended_amount,
         "recommended_rate": recommended_rate,
@@ -126,5 +152,66 @@ def evaluate(body: LoanApplication):
             "unemployment": macro.unemployment,
             "fx_index": macro.fx_index,
             "source": macro.source,
+        },
+    }
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO decision_audit (
+                    created_at, applicant_name, customer_id, model_version,
+                    requested_amount, recommended_amount, default_probability,
+                    risk_class, decision, decision_reasons, credit_score,
+                    monthly_income, max_overdue_days, country, state
+                ) VALUES (
+                    :created_at, :applicant_name, :customer_id, :model_version,
+                    :requested_amount, :recommended_amount, :default_probability,
+                    :risk_class, :decision, :decision_reasons, :credit_score,
+                    :monthly_income, :max_overdue_days, :country, :state
+                )
+                """
+            ),
+            {
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "applicant_name": body.name,
+                "customer_id": body.customer_id,
+                "model_version": "xgb-calibrated-v1",
+                "requested_amount": body.requested_amount,
+                "recommended_amount": recommended_amount,
+                "default_probability": proba,
+                "risk_class": guardrails["risk_class"],
+                "decision": guardrails["decision"],
+                "decision_reasons": json.dumps(guardrails["reasons"]),
+                "credit_score": form["credit_score"],
+                "monthly_income": form["monthly_income"],
+                "max_overdue_days": form["max_overdue_days"],
+                "country": body.country,
+                "state": body.state,
+            },
+        )
+    return response
+
+
+@router.post("/evaluate/batch")
+def evaluate_batch(body: BatchLoanApplications):
+    """Score up to 500 applications and return a portfolio-level summary."""
+    responses = [evaluate(application) for application in body.applications]
+    expected_loss = sum(
+        item["default_probability"] * 0.886 * item["recommended_amount"]
+        for item in responses
+    )
+    approved = [item for item in responses if item["decision"] == "approve"]
+    return {
+        "applications": responses,
+        "summary": {
+            "applications": len(responses),
+            "approved": len(approved),
+            "manual_review": sum(item["decision"] == "manual_review" for item in responses),
+            "declined": sum(item["decision"] == "decline" for item in responses),
+            "recommended_exposure": round(
+                sum(item["recommended_amount"] for item in responses), 2
+            ),
+            "expected_loss_lgd886": round(expected_loss, 2),
         },
     }

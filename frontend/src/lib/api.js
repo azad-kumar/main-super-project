@@ -1,5 +1,14 @@
 const BASE = import.meta.env.VITE_BACKEND_URL || ''
 
+export class ApiError extends Error {
+  constructor(status, detail, statusText) {
+    super(statusText)
+    this.name = 'ApiError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
 async function req(path, opts = {}) {
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
@@ -7,7 +16,13 @@ async function req(path, opts = {}) {
   })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`)
+    let detail = text
+    try {
+      detail = text ? JSON.parse(text) : text
+    } catch {
+      // Keep the plain-text response when it is not JSON.
+    }
+    throw new ApiError(res.status, detail, res.statusText)
   }
   return res.json()
 }

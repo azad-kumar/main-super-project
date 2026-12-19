@@ -30,6 +30,20 @@ to learn — ROC-AUC ~0.95 on the held-out 20%.
 - **Frontend:** React 19 · Vite · Tailwind v4 · Recharts · Zustand
 - **LLM:** Inception Labs `mercury-3` (OpenAI-compatible; same as the data-analyzer project)
 
+## Credit-risk controls
+
+- Out-of-time model validation (oldest 70% train, middle 15% calibration, newest 15% test)
+- Isotonic probability calibration
+- ROC-AUC, Brier score, log loss, precision, recall, and F1 reporting
+- Local SHAP risk factors for explainable applicant decisions
+- DTI, credit score, delinquency, affordability, and out-of-domain guardrails
+- Expected-loss and portfolio stress-test endpoints
+- Protected attributes excluded from model features
+- Post-model fairness reporting
+- Immutable decision-audit table with model version and reason codes
+- Batch scoring endpoint for up to 500 applications
+- Docker and GitHub Actions CI
+
 ## Quick start
 
 ### 1. Backend

@@ -215,3 +215,150 @@ def decision(p: float) -> str:
     if p >= 0.35:
         return "manual_review"
     return "approve"
+
+
+TRAINING_LOAN_MAX = 400_000.0
+
+
+def application_guardrails(
+    default_probability: float,
+    form: dict,
+    recommended_amount: float,
+) -> dict:
+    """Apply bank-level rules outside the XGBoost model's learned domain.
+
+    The model was trained on loans up to $400,000. It should not be allowed
+    to approve applications far beyond that range solely because extrapolation
+    produces a low probability. Affordability, delinquency, credit quality,
+    and amount-reduction rules therefore take precedence.
+    """
+    credit_score = int(form["credit_score"])
+    overdue_days = int(form["max_overdue_days"])
+    requested_amount = float(form["requested_amount"])
+    reasons = []
+
+    if credit_score < 550:
+        reasons.append("Credit score is below 550.")
+    if overdue_days >= 90:
+        reasons.append("Maximum overdue history is 90 days or more.")
+    elif overdue_days >= 30:
+        reasons.append("Maximum overdue history is 30 days or more.")
+
+    if recommended_amount <= 0:
+        reasons.append("No affordable loan amount remains after the DTI check.")
+
+    reduction_ratio = (
+        max(0.0, requested_amount - recommended_amount) / requested_amount
+        if requested_amount > 0
+        else 1.0
+    )
+    out_of_training_domain = requested_amount > TRAINING_LOAN_MAX
+    severe_amount_reduction = reduction_ratio >= 0.80
+
+    if out_of_training_domain:
+        reasons.append(
+            f"Requested amount exceeds the model's $400,000 training range "
+            f"({reduction_ratio:.1%} reduction recommended)."
+        )
+
+    if (
+        credit_score < 550
+        or overdue_days >= 90
+        or recommended_amount <= 0
+        or (out_of_training_domain and severe_amount_reduction)
+    ):
+        return {
+            "risk_class": "High",
+            "decision": "decline",
+            "reasons": reasons,
+        }
+
+    if (
+        overdue_days >= 30
+        or (out_of_training_domain and reduction_ratio >= 0.50)
+    ):
+        return {
+            "risk_class": "Medium",
+            "decision": "manual_review",
+            "reasons": reasons,
+        }
+
+    model_risk = risk_class(default_probability)
+    model_decision = decision(default_probability)
+    return {
+        "risk_class": model_risk,
+        "decision": model_decision,
+        "reasons": [],
+    }
+
+
+def affordability_adjusted_probability(
+    default_probability: float,
+    form: dict,
+    reference_rate: float = 10.0,
+) -> float:
+    """Combine calibrated model PD with a transparent DTI risk stress.
+
+    Tree models can extrapolate poorly for loan amounts far outside the
+    training range. This deterministic adjustment makes the payment burden
+    visible in the displayed PD and decision bands while preserving a
+    calibrated model as the base estimate.
+    """
+    monthly_income = float(form["monthly_income"])
+    requested_amount = float(form["requested_amount"])
+    tenure = int(form["requested_tenure_months"])
+    if monthly_income <= 0 or requested_amount <= 0:
+        return 0.99
+
+    monthly_rate = reference_rate / 100 / 12
+    payment = (
+        requested_amount * monthly_rate * (1 + monthly_rate) ** tenure
+        / ((1 + monthly_rate) ** tenure - 1)
+        if monthly_rate > 0
+        else requested_amount / max(tenure, 1)
+    )
+    dti = payment / monthly_income
+
+    if dti >= 1.0:
+        dti_stress_pd = 0.95
+    elif dti >= DTI_LIMIT:
+        dti_stress_pd = DTI_LIMIT + (
+            (dti - DTI_LIMIT) / max(1.0 - DTI_LIMIT, 1e-9)
+        ) * (0.95 - DTI_LIMIT)
+    else:
+        dti_stress_pd = 0.0
+
+    effective = max(float(default_probability), dti_stress_pd)
+    return round(min(0.99, effective), 4)
+
+
+def affordability_probability_details(
+    default_probability: float,
+    form: dict,
+    reference_rate: float = 10.0,
+) -> dict:
+    """Expose the components behind the effective default probability."""
+    monthly_income = float(form["monthly_income"])
+    requested_amount = float(form["requested_amount"])
+    tenure = int(form["requested_tenure_months"])
+    monthly_rate = reference_rate / 100 / 12
+    payment = (
+        requested_amount * monthly_rate * (1 + monthly_rate) ** tenure
+        / ((1 + monthly_rate) ** tenure - 1)
+        if monthly_rate > 0
+        else requested_amount / max(tenure, 1)
+    )
+    dti = payment / monthly_income if monthly_income > 0 else 1.0
+    effective = affordability_adjusted_probability(
+        default_probability,
+        form,
+        reference_rate,
+    )
+    return {
+        "base_model_probability": round(float(default_probability), 4),
+        "effective_probability": effective,
+        "estimated_monthly_payment": round(payment, 2),
+        "payment_to_income_ratio": round(dti, 4),
+        "dti_limit": DTI_LIMIT,
+        "adjusted_for_affordability": effective > float(default_probability),
+    }

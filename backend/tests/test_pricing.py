@@ -7,6 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pricing import (
     DTI_LIMIT,
     MacroContext,
+    affordability_adjusted_probability,
+    application_guardrails,
     decision,
     macro_band,
     principal_for_emi,
@@ -99,6 +101,60 @@ def test_risk_class_and_decision_bands():
     assert decision(0.30) == "approve"
     assert decision(0.40) == "manual_review"
     assert decision(0.60) == "decline"
+
+
+def test_affordability_adjusts_very_large_request_probability():
+    form = {
+        "monthly_income": 5000,
+        "requested_amount": 25_000_000,
+        "requested_tenure_months": 48,
+    }
+    adjusted = affordability_adjusted_probability(0.0752, form)
+    assert adjusted >= 0.95
+    assert risk_class(adjusted) == "High"
+
+
+def test_affordability_does_not_risk_up_normal_request():
+    form = {
+        "monthly_income": 5000,
+        "requested_amount": 25_000,
+        "requested_tenure_months": 48,
+    }
+    adjusted = affordability_adjusted_probability(0.05, form)
+    assert adjusted == 0.05
+
+
+def test_guardrails_decline_severe_out_of_range_request():
+    form = {
+        "credit_score": 680,
+        "max_overdue_days": 0,
+        "requested_amount": 25_000_000,
+    }
+    result = application_guardrails(0.012, form, 70_700)
+    assert result["decision"] == "decline"
+    assert result["risk_class"] == "High"
+    assert any("training range" in reason for reason in result["reasons"])
+
+
+def test_guardrails_decline_no_affordable_amount():
+    form = {
+        "credit_score": 680,
+        "max_overdue_days": 0,
+        "requested_amount": 25_000,
+    }
+    result = application_guardrails(0.05, form, 0)
+    assert result["decision"] == "decline"
+    assert any("DTI" in reason for reason in result["reasons"])
+
+
+def test_guardrails_manual_review_past_delinquency():
+    form = {
+        "credit_score": 700,
+        "max_overdue_days": 45,
+        "requested_amount": 20_000,
+    }
+    result = application_guardrails(0.05, form, 20_000)
+    assert result["decision"] == "manual_review"
 
 
 def test_macro_band():

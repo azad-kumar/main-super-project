@@ -275,3 +275,123 @@ def filter_meta() -> dict:
         "risk_classes": ["Low", "Medium", "High"],
         "age_range": [18, 85],
     }
+
+
+@router.get("/governance")
+def governance() -> dict:
+    """Model governance metadata and recent decision-audit health."""
+    metrics_path = engine.url
+    metrics = {}
+    try:
+        import json as _json
+        from pathlib import Path
+        path = Path(__file__).resolve().parent / "models" / "metrics.json"
+        metrics = _json.loads(path.read_text()) if path.exists() else {}
+    except Exception:
+        metrics = {}
+
+    with engine.connect() as conn:
+        try:
+            audit = conn.execute(
+                text(
+                    """
+                    SELECT count(*), count(DISTINCT model_version),
+                           coalesce(avg(default_probability), 0),
+                           sum(CASE WHEN decision='approve' THEN 1 ELSE 0 END),
+                           sum(CASE WHEN decision='decline' THEN 1 ELSE 0 END)
+                    FROM decision_audit
+                    """
+                )
+            ).fetchone()
+        except Exception:
+            audit = (0, 0, 0, 0, 0)
+
+    total = int(audit[0] or 0)
+    approved = int(audit[3] or 0)
+    declined = int(audit[4] or 0)
+    return {
+        "model_version": "xgb-calibrated-v1",
+        "metrics": metrics,
+        "decision_audit": {
+            "total_decisions": total,
+            "approval_rate_pct": round(100 * approved / max(total, 1), 2),
+            "decline_rate_pct": round(100 * declined / max(total, 1), 2),
+            "average_default_probability": round(float(audit[2] or 0), 6),
+        },
+        "fair_lending_note": (
+            "Protected attributes are used only for post-model fairness review "
+            "and are not model features."
+        ),
+    }
+
+
+@router.get("/stress")
+def stress_test() -> dict:
+    """Expected-loss stress scenarios using LGD=88.6% and PD multipliers."""
+    scenarios = [
+        ("baseline", 1.0),
+        ("mild", 1.25),
+        ("moderate", 1.50),
+        ("severe", 2.00),
+    ]
+    rows = []
+    with engine.connect() as conn:
+        exposure = conn.execute(
+            text(
+                """
+                SELECT coalesce(sum(outstanding_balance), 0),
+                       coalesce(sum(CASE WHEN status IN ('overdue','defaulted')
+                                         THEN outstanding_balance ELSE 0 END), 0)
+                FROM loans
+                WHERE status IN ('active','overdue','defaulted')
+                """
+            )
+        ).fetchone()
+
+    total = float(exposure[0] or 0)
+    observed_npl = float(exposure[1] or 0)
+    base_pd = observed_npl / max(total, 1)
+    lgd = 0.886
+    for name, multiplier in scenarios:
+        stressed_pd = min(1.0, base_pd * multiplier)
+        rows.append(
+            {
+                "scenario": name,
+                "pd": round(stressed_pd, 6),
+                "lgd": lgd,
+                "ead": round(total, 2),
+                "expected_loss": round(stressed_pd * lgd * total, 2),
+            }
+        )
+    return {"stress_tests": rows}
+
+
+@router.get("/fairness")
+def fairness() -> dict:
+    """Post-model fairness review of approval proxies across gender."""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT c.gender,
+                       count(*) AS loans,
+                       sum(CASE WHEN l.status IN ('paid','active') THEN 1 ELSE 0 END) AS non_default_proxy,
+                       round(avg(CASE WHEN l.is_default=1 THEN 1.0 ELSE 0.0 END), 6) AS default_rate
+                FROM loans l JOIN customers c ON c.customer_id=l.customer_id
+                GROUP BY c.gender ORDER BY c.gender
+                """
+            )
+        ).fetchall()
+    return {
+        "protected_attributes": ["gender"],
+        "note": "Gender is excluded from model features and used only for fairness monitoring.",
+        "groups": [
+            {
+                "gender": r[0],
+                "loans": int(r[1]),
+                "non_default_proxy": int(r[2]),
+                "default_rate": float(r[3]),
+            }
+            for r in rows
+        ],
+    }
