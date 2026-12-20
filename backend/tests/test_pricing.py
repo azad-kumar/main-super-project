@@ -9,6 +9,7 @@ from pricing import (
     MacroContext,
     affordability_adjusted_probability,
     application_guardrails,
+    application_warnings,
     decision,
     macro_band,
     principal_for_emi,
@@ -159,6 +160,34 @@ def test_guardrails_manual_review_past_delinquency():
     assert result["reasons"] == [
         "Maximum overdue history is 54 days (30-day manual-review threshold)."
     ]
+
+
+def test_active_loan_training_range_warning_is_non_blocking():
+    form = {
+        "customer_id": None,
+        "active_loans": 100,
+        "credit_score": 680,
+        "max_overdue_days": 0,
+        "requested_amount": 25_000,
+    }
+
+    warnings = application_warnings(form)
+    assert len(warnings) == 1
+    assert "100" in warnings[0]
+    assert "training range (maximum 1)" in warnings[0]
+    assert "assumed to be $0" in warnings[0]
+    assert application_warnings({**form, "active_loans": 1}) == []
+    assert application_guardrails(0.05, form, 25_000) == application_guardrails(
+        0.05, {**form, "active_loans": 1}, 25_000
+    )
+
+
+def test_existing_customer_active_loan_warning_does_not_assume_missing_emi():
+    warnings = application_warnings({"customer_id": 42, "active_loans": 2})
+
+    assert len(warnings) == 1
+    assert "training range (maximum 1)" in warnings[0]
+    assert "assumed to be $0" not in warnings[0]
 
 
 def test_macro_band():

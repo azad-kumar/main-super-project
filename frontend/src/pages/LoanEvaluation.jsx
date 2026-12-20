@@ -429,6 +429,19 @@ export default function LoanEvaluation() {
               )}
             </div>
 
+            {result.warnings?.length > 0 && (
+              <div role="status" aria-live="polite" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                  Data coverage warning
+                </p>
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-100">
+                  {result.warnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {result.decision_reasons?.length > 0 && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">

@@ -169,6 +169,7 @@ def evaluate(body: LoanApplication):
         "risk_class": guardrails["risk_class"],
         "decision": guardrails["decision"],
         "decision_reasons": guardrails["reasons"],
+        "warnings": pricing.application_warnings(form),
         "probability_details": probability_details,
         "existing_monthly_emi": round(existing_emi, 2),
         "recommended_amount": recommended_amount,

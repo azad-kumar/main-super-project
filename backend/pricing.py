@@ -218,6 +218,26 @@ def decision(p: float) -> str:
 
 
 TRAINING_LOAN_MAX = 400_000.0
+TRAINING_ACTIVE_LOANS_MAX = 1
+
+
+def application_warnings(form: dict) -> list[str]:
+    """Flag active-loan counts outside the model's training data range."""
+    active_loans = int(form.get("active_loans", 0))
+    if active_loans <= TRAINING_ACTIVE_LOANS_MAX:
+        return []
+
+    warning = (
+        f"Reported active loans ({active_loans}) exceed the model's training "
+        f"range (maximum {TRAINING_ACTIVE_LOANS_MAX}), so its risk estimate "
+        "may be unreliable. Verify the count and current monthly payments."
+    )
+    if form.get("customer_id") is None:
+        warning += (
+            " For a new applicant, existing monthly payments are not collected "
+            "and are assumed to be $0, which can understate debt-to-income."
+        )
+    return [warning]
 
 
 def application_guardrails(
