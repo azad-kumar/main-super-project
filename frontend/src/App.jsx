@@ -2,11 +2,13 @@ import { useState } from 'react'
 import LoanEvaluation from './pages/LoanEvaluation.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import LoanTracking from './pages/LoanTracking.jsx'
+import CustomerProfile from './pages/CustomerProfile.jsx'
 
 const TABS = [
   { id: 'eval', label: 'Loan Evaluation' },
   { id: 'dash', label: 'Portfolio Dashboard' },
   { id: 'tracking', label: 'Loan Tracking' },
+  { id: 'customer', label: 'Customer Profile' },
 ]
 
 export default function App() {
@@ -43,7 +45,15 @@ export default function App() {
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-4 py-6">
-        {tab === 'eval' ? <LoanEvaluation /> : tab === 'dash' ? <Dashboard /> : <LoanTracking />}
+        {tab === 'eval' ? (
+          <LoanEvaluation />
+        ) : tab === 'dash' ? (
+          <Dashboard />
+        ) : tab === 'tracking' ? (
+          <LoanTracking />
+        ) : (
+          <CustomerProfile />
+        )}
       </main>
     </div>
   )

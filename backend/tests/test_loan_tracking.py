@@ -69,10 +69,22 @@ def test_record_payment_clears_installment_and_updates_balance(monkeypatch):
             )
         )
         conn.execute(text("INSERT INTO customers VALUES (1, 'Test', 'USA', 'CA')"))
-        conn.execute(text("INSERT INTO loans VALUES (1, 1, 1000, 500, 100, 12, 12, 'overdue')"))
+        # A coherent schedule: balance == sum of remaining installments (3 x 100).
+        conn.execute(text("INSERT INTO loans VALUES (1, 1, 300, 300, 100, 12, 3, 'overdue')"))
+        from datetime import timedelta
+
+        today = date.today()
         conn.execute(
             text("INSERT INTO loan_installments VALUES (1, 1, 1, :due, 100, 0, 'scheduled')"),
-            {"due": date.today().isoformat()},
+            {"due": today.isoformat()},
+        )
+        conn.execute(
+            text("INSERT INTO loan_installments VALUES (2, 1, 2, :due, 100, 0, 'scheduled')"),
+            {"due": (today + timedelta(days=30)).isoformat()},
+        )
+        conn.execute(
+            text("INSERT INTO loan_installments VALUES (3, 1, 3, :due, 100, 0, 'scheduled')"),
+            {"due": (today + timedelta(days=60)).isoformat()},
         )
     monkeypatch.setattr(loan_tracking, "engine", test_engine)
 
@@ -81,8 +93,10 @@ def test_record_payment_clears_installment_and_updates_balance(monkeypatch):
         PaymentBody(amount=100, paid_at=date.today(), reference="receipt-1"),
     )
 
+    # The payment clears the past-due installment; the balance is the schedule's
+    # remaining sum (2 unpaid future installments) so the two always reconcile.
     assert updated["days_past_due"] == 0
     assert updated["amount_due_now"] == 0
-    assert updated["loan"]["outstanding_balance"] == 405
+    assert updated["loan"]["outstanding_balance"] == 200
     assert updated["loan"]["status"] == "active"
     assert updated["payments"][0]["amount"] == 100

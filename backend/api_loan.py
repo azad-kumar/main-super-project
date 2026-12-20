@@ -56,6 +56,9 @@ def evaluate(body: LoanApplication):
                     """
                     select c.age, c.monthly_income, c.credit_score,
                            c.active_loans, c.total_outstanding, c.max_overdue_days,
+                           c.gender, c.country, c.state, c.education,
+                           c.occupation, c.employment_status,
+                           c.name,
                            coalesce(sum(l.monthly_payment), 0) as existing_emi
                     from customers c
                     left join loans l
@@ -70,14 +73,25 @@ def evaluate(body: LoanApplication):
             if row is None:
                 raise HTTPException(404, "customer_id not found in database")
             # SELECT order: age, monthly_income, credit_score, active_loans,
-            # total_outstanding, max_overdue_days, existing_emi
+            # total_outstanding, max_overdue_days, gender, country, state,
+            # education, occupation, employment_status, name, existing_emi
             form["age"] = int(row[0])
             form["monthly_income"] = float(row[1])
             form["credit_score"] = int(row[2])
             form["active_loans"] = int(row[3])
             form["total_outstanding"] = float(row[4])
             form["max_overdue_days"] = int(row[5])
-            existing_emi = float(row[6])
+            # Auto-fill the remaining profile fields from the customer record
+            # so macro data / guardrails use the customer's own attributes,
+            # not the request's defaults.
+            form["gender"] = row[6]
+            form["country"] = row[7]
+            form["state"] = row[8]
+            form["education"] = row[9]
+            form["occupation"] = row[10]
+            form["employment_status"] = row[11]
+            form["name"] = row[12]
+            existing_emi = float(row[13])
     else:
         missing = [k for k in ("age", "monthly_income", "credit_score") if form.get(k) is None]
         if missing:
@@ -99,8 +113,9 @@ def evaluate(body: LoanApplication):
     result["risk_class"] = pricing.risk_class(proba)
     result["decision"] = pricing.decision(proba)
 
-    # Pricing: optimal amount (DTI-capped, score-banded) and risk/macro rate
-    macro = pricing.load_macro(body.country)
+    # Pricing: optimal amount (DTI-capped, score-banded) and risk/macro rate.
+    # Use form (the auto-filled country in customer_id mode), not the request body.
+    macro = pricing.load_macro(form["country"])
     live_fx = pricing.fetch_live_fx()
     if abs(live_fx - 1.0) > 0.001:
         macro.fx_index = live_fx
@@ -130,8 +145,27 @@ def evaluate(body: LoanApplication):
 
     response = {
         "customer_id": body.customer_id,
-        "name": body.name,
+        "name": form.get("name", body.name),
         **result,
+        # Echo the full profile actually used (typed by the CS for new
+        # applicants, fetched from the DB for existing customers) so the UI
+        # can show exactly what the decision was based on.
+        "customer_profile": {
+            "name": form.get("name", body.name),
+            "age": form.get("age"),
+            "gender": form.get("gender"),
+            "country": form.get("country"),
+            "state": form.get("state"),
+            "education": form.get("education"),
+            "occupation": form.get("occupation"),
+            "employment_status": form.get("employment_status"),
+            "monthly_income": form.get("monthly_income"),
+            "credit_score": form.get("credit_score"),
+            "active_loans": form.get("active_loans"),
+            "total_outstanding": form.get("total_outstanding"),
+            "max_overdue_days": form.get("max_overdue_days"),
+            "existing_monthly_emi": round(existing_emi, 2),
+        },
         "risk_class": guardrails["risk_class"],
         "decision": guardrails["decision"],
         "decision_reasons": guardrails["reasons"],
@@ -145,7 +179,7 @@ def evaluate(body: LoanApplication):
             max(0.0, body.requested_amount - recommended_amount), 2
         ),
         "macro_used": {
-            "country": body.country,
+            "country": form.get("country", body.country),
             "as_of_date": macro.as_of_date,
             "policy_rate": macro.policy_rate,
             "cpi_yoy": macro.cpi_yoy,
@@ -186,8 +220,8 @@ def evaluate(body: LoanApplication):
                 "credit_score": form["credit_score"],
                 "monthly_income": form["monthly_income"],
                 "max_overdue_days": form["max_overdue_days"],
-                "country": body.country,
-                "state": body.state,
+                "country": form.get("country", body.country),
+                "state": form.get("state", body.state),
             },
         )
     return response

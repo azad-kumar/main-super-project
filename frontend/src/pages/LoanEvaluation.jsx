@@ -72,6 +72,24 @@ const DECISION_STYLE = {
   decline: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
 }
 
+// Fields shown in the "Applicant profile" card after an evaluation.
+const PROFILE_ROWS = [
+  { key: 'name', label: 'Full name' },
+  { key: 'age', label: 'Age' },
+  { key: 'gender', label: 'Gender' },
+  { key: 'country', label: 'Country' },
+  { key: 'state', label: 'State / Region' },
+  { key: 'education', label: 'Education' },
+  { key: 'occupation', label: 'Occupation' },
+  { key: 'employment_status', label: 'Employment' },
+  { key: 'monthly_income', label: 'Monthly income', render: (p) => fmtMoney(p.monthly_income) },
+  { key: 'credit_score', label: 'Credit score' },
+  { key: 'active_loans', label: 'Active loans' },
+  { key: 'total_outstanding', label: 'Outstanding balance', render: (p) => fmtMoney(p.total_outstanding) },
+  { key: 'max_overdue_days', label: 'Max overdue days' },
+  { key: 'existing_monthly_emi', label: 'Existing EMI', render: (p) => fmtMoney(p.existing_monthly_emi) },
+]
+
 function Field({ label, error, children }) {
   return (
     <label className="block">
@@ -92,6 +110,42 @@ export default function LoanEvaluation() {
   const { countries, states, setStatus, setCountry } = useFilterMeta()
   const [busy, setBusy] = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
+
+  // Existing-customer quick evaluate
+  const [custBusy, setCustBusy] = useState(false)
+  const [custError, setCustError] = useState(null)
+  const [custId, setCustId] = useState('')
+  const [custAmount, setCustAmount] = useState('')
+  const [custTenure, setCustTenure] = useState(48)
+
+  // Which input panel to show: 'new' (full application form) or 'existing' (CX id + loan only)
+  const [cxMode, setCxMode] = useState('new')
+
+  async function evaluateExisting() {
+    if (!custId.trim()) {
+      setCustError('Enter an existing customer ID (the rest of the profile is pulled from the database).')
+      return
+    }
+    const amount = Number(custAmount)
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setCustError('Enter the loan amount the customer wants (greater than 0).')
+      return
+    }
+    setCustBusy(true)
+    setCustError(null)
+    try {
+      const r = await api.evaluateLoan({
+        customer_id: Number(custId),
+        requested_amount: amount,
+        requested_tenure_months: custTenure,
+      })
+      setResult(r)
+    } catch (e) {
+      setCustError(formatApiError(e))
+    } finally {
+      setCustBusy(false)
+    }
+  }
 
   const [question, setQuestion] = useState(
     'Summarize this decision and suggest a counter-offer.'
@@ -153,9 +207,92 @@ export default function LoanEvaluation() {
     return f.replace(/_/g, ' ')
   }
 
+  // Segmented toggle between the two customer entry modes
+  function ModeToggle() {
+    const items = [
+      { key: 'new', label: 'New customer' },
+      { key: 'existing', label: 'Existing customer' },
+    ]
+    return (
+      <div className="inline-flex rounded-lg border border-slate-700 bg-slate-800/60 p-1">
+        {items.map((it) => (
+          <button
+            key={it.key}
+            onClick={() => setCxMode(it.key)}
+            className={
+              'rounded-md px-3 py-1.5 text-sm font-medium transition ' +
+              (cxMode === it.key
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-300 hover:text-white')
+            }
+          >
+            {it.label}
+          </button>
+        ))}
+      </div>
+    )
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_1fr]">
-      {/* Form */}
+      {/* Left column: pick customer type, then the matching form */}
+      <div className="space-y-4">
+        <ModeToggle />
+
+        {cxMode === 'existing' ? (
+      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
+        <h2 className="text-base font-semibold">Existing customer</h2>
+        <p className="mb-3 text-xs text-slate-500">
+          Already a customer? Just enter the customer ID and the loan they want — income,
+          credit score, delinquency and active-loan profile are pulled from the database
+          automatically.
+        </p>
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="Customer ID">
+            <input
+              className={inputCls}
+              placeholder="e.g. 1234"
+              value={custId}
+              onChange={(e) => setCustId(e.target.value)}
+            />
+          </Field>
+          <Field label="Loan amount">
+            <input
+              className={inputCls}
+              type="number"
+              min="1"
+              step="100"
+              placeholder="e.g. 50000"
+              value={custAmount}
+              onChange={(e) => setCustAmount(e.target.value)}
+            />
+          </Field>
+          <Field label="Tenure (months)">
+            <select
+              className={inputCls}
+              value={custTenure}
+              onChange={(e) => setCustTenure(+e.target.value)}
+            >
+              {[12, 24, 36, 48, 60, 84, 120, 180].map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <button
+          onClick={evaluateExisting}
+          disabled={custBusy}
+          className="mt-3 w-full rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+        >
+          {custBusy ? 'Evaluating…' : 'Evaluate Loan'}
+        </button>
+        {custError && (
+          <div role="alert" className="mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {custError}
+          </div>
+        )}
+      </section>
+        ) : (
       <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
         <h2 className="mb-4 text-base font-semibold">Loan Application</h2>
         <div className="grid grid-cols-2 gap-3">
@@ -234,6 +371,15 @@ export default function LoanEvaluation() {
           </div>
         )}
       </section>
+        )}
+
+        {/* Applicant profile shown in the left column, once an evaluation has run */}
+        <ApplicantProfileCard
+          profile={result?.customer_profile}
+          applicantId={result?.customer_id}
+          applicantName={result?.name}
+        />
+      </div>
 
       {/* Result */}
       <section className="space-y-5">
@@ -244,6 +390,12 @@ export default function LoanEvaluation() {
         ) : (
           <>
             <div className={`rounded-xl border p-5 ${DECISION_STYLE[result.decision] || 'border-slate-700 bg-slate-900/50'}`}>
+              {result.name && (
+                <p className="mb-3 text-xs text-slate-400">
+                  {result.customer_id ? `Applicant #${result.customer_id} · ` : 'Applicant · '}
+                  <span className="font-medium text-slate-200">{result.name}</span>
+                </p>
+              )}
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-xs uppercase tracking-wider opacity-70">Decision</p>
@@ -314,7 +466,12 @@ export default function LoanEvaluation() {
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
               <p className="mb-1 font-semibold uppercase tracking-wider text-slate-300">Soft LTV</p>
-              <LTVBadge ltv={softLTV(result.requested_amount, result.monthly_income)} />
+              <LTVBadge
+                ltv={softLTV(
+                  result.requested_amount,
+                  result.customer_profile?.monthly_income ?? result.monthly_income,
+                )}
+              />
             </div>
 
             <AmortizationSchedule
@@ -373,6 +530,33 @@ function Card({ label, value, sub }) {
       <p className="text-xs uppercase tracking-wider text-slate-400">{label}</p>
       <p className="mt-1 text-2xl font-bold">{value}</p>
       {sub && <p className="mt-0.5 text-xs text-slate-500">{sub}</p>}
+    </div>
+  )
+}
+
+// Applicant profile card — the same data used to make the decision, echoed back.
+function ApplicantProfileCard({ profile, applicantId, applicantName }) {
+  if (!profile) return null
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+      <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Applicant profile
+        {applicantId ? (
+          <span className="ml-2 font-normal normal-case text-slate-500">#{applicantId} · {applicantName}</span>
+        ) : null}
+      </p>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm md:grid-cols-3">
+        {PROFILE_ROWS.map((row) => (
+          <div key={row.key}>
+            <p className="text-xs text-slate-500">{row.label}</p>
+            <p className="text-slate-200">
+              {row.render
+                ? row.render(profile)
+                : profile[row.key] ?? '—'}
+            </p>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

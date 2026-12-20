@@ -1,0 +1,246 @@
+import { useEffect, useState } from 'react'
+import { api } from '../lib/api'
+
+const STATUS_STYLE = {
+  active: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
+  overdue: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+  paid: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
+  defaulted: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+}
+
+function fmtMoney(n) {
+  return '$' + Number(n || 0).toLocaleString()
+}
+
+export default function CustomerProfile() {
+  const [inputId, setInputId] = useState('')
+  const [customerId, setCustomerId] = useState('')
+  const [selected, setSelected] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState(null)
+
+  function searchCustomer() {
+    const id = inputId.trim()
+    if (!id) {
+      setError('Enter a customer ID to load their profile.')
+      return
+    }
+    setCustomerId(id)
+  }
+
+  // Load the customer's full profile + loan ledger when an ID is set.
+  useEffect(() => {
+    if (!customerId) {
+      setSelected(null)
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    api
+      .customerProfile(customerId)
+      .then((r) => !cancelled && setSelected(r))
+      .catch((e) => !cancelled && setError(e.detail?.detail || e.message))
+      .finally(() => !cancelled && setLoading(false))
+    return () => {
+      cancelled = true
+    }
+  }, [customerId])
+
+  return (
+    <div className="space-y-6">
+      {/* CX ID search */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
+        <h2 className="mb-1 text-base font-semibold">Customer search</h2>
+        <p className="mb-3 text-xs text-slate-500">
+          Enter a customer ID to load their full profile, active and past loans, and status.
+        </p>
+        <div className="flex items-center gap-2">
+          <input
+            className="w-full max-w-xs rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-500"
+            placeholder="Customer ID, e.g. 4821"
+            value={inputId}
+            onChange={(e) => setInputId(e.target.value.replace(/[^0-9]/g, ''))}
+            onKeyDown={(e) => e.key === 'Enter' && searchCustomer()}
+          />
+          <button
+            onClick={searchCustomer}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500"
+          >
+            Search
+          </button>
+        </div>
+        {error && (
+          <div role="alert" className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {error}
+          </div>
+        )}
+      </section>
+
+      {/* Profile */}
+      {selected ? (
+        <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-base font-semibold">
+                  {selected.profile.name}{' '}
+                  <span className="text-xs text-slate-500">#{selected.profile.customer_id}</span>
+                </h3>
+                <ScoreBadge score={selected.profile.credit_score} />
+              </div>
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                <Info label="Age" value={`${selected.profile.age}`} />
+                <Info label="Gender" value={selected.profile.gender} />
+                <Info label="Country" value={selected.profile.country} />
+                <Info label="State / Region" value={selected.profile.state} />
+                <Info label="Education" value={selected.profile.education} />
+                <Info label="Occupation" value={selected.profile.occupation} />
+                <Info label="Employment" value={selected.profile.employment_status} />
+                <Info label="Max overdue days" value={String(selected.profile.max_overdue_days)} />
+                <Info label="Monthly income" value={fmtMoney(selected.profile.monthly_income)} />
+                <Info
+                  label="Outstanding balance"
+                  value={fmtMoney(selected.profile.total_outstanding)}
+                />
+              </dl>
+            </div>
+
+            {selected.summary && (
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
+                <h3 className="mb-3 text-sm font-semibold text-slate-300">Loan book summary</h3>
+                <div className="grid grid-cols-2 gap-3">
+                  <SummaryCard
+                    label="Total loans"
+                    value={String(selected.summary.total_loans)}
+                    sub={`${Object.entries(selected.summary.status_counts || {})
+                      .map(([k, v]) => `${v} ${k}`)
+                      .join(' · ') || 'no loans'}`}
+                  />
+                  <SummaryCard
+                    label="Active monthly EMI"
+                    value={fmtMoney(selected.summary.active_monthly_emi)}
+                    sub={`${selected.summary.current_loans} current loan(s)`}
+                  />
+                  <SummaryCard
+                    label="Total disbursed"
+                    value={fmtMoney(selected.summary.total_disbursed)}
+                    sub="lifetime"
+                  />
+                  <SummaryCard
+                    label="Outstanding exposure"
+                    value={fmtMoney(selected.summary.exposure_outstanding)}
+                    sub={selected.summary.defaulted_loans
+                      ? `${selected.summary.defaulted_loans} defaulted loan(s)`
+                      : 'no defaults'}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-4">
+            <h3 className="text-sm font-semibold text-slate-300">
+              Loan history{' '}
+              <span className="text-xs font-normal text-slate-500">
+                ({selected.loans.length} loan(s), newest first)
+              </span>
+            </h3>
+            {selected.loans.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center text-sm text-slate-500">
+                No loans on record for this customer yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-800">
+                <table className="w-full min-w-[640px] text-left text-sm">
+                  <thead className="bg-slate-900 text-xs uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">Loan</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2">Amount</th>
+                      <th className="px-3 py-2">Rate</th>
+                      <th className="px-3 py-2">Tenure</th>
+                      <th className="px-3 py-2">Disbursed</th>
+                      <th className="px-3 py-2">Monthly pmt</th>
+                      <th className="px-3 py-2">Outstanding</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 bg-slate-950/40">
+                    {selected.loans.map((l) => (
+                      <tr key={l.loan_id}>
+                        <td className="px-3 py-2 text-slate-300">#{l.loan_id}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={
+                              'rounded-full border px-2 py-0.5 text-xs capitalize ' +
+                              (STATUS_STYLE[l.status] ||
+                                'border-slate-700 bg-slate-800 text-slate-300')
+                            }
+                          >
+                            {l.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">{fmtMoney(l.amount)}</td>
+                        <td className="px-3 py-2">{l.interest_rate}%</td>
+                        <td className="px-3 py-2">{l.tenure_months}m</td>
+                        <td className="px-3 py-2 text-slate-400">{l.disbursed_date}</td>
+                        <td className="px-3 py-2">{fmtMoney(l.monthly_payment)}</td>
+                        <td className="px-3 py-2 text-slate-400">
+                          {fmtMoney(l.outstanding_balance)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        !loading && (
+          <div className="flex h-40 items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/30 text-center text-sm text-slate-500">
+            Select a customer above to view their profile and loan history.
+          </div>
+        )
+      )}
+      {loading && (
+        <div className="flex h-40 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/30 text-sm text-slate-400">
+          Loading customer…
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Info({ label, value }) {
+  return (
+    <div>
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className="text-slate-200">{value}</dd>
+    </div>
+  )
+}
+
+function SummaryCard({ label, value, sub }) {
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+      <p className="text-xs uppercase tracking-wider text-slate-500">{label}</p>
+      <p className="mt-1 text-lg font-bold text-slate-100">{value}</p>
+      {sub && <p className="mt-0.5 text-xs text-slate-500">{sub}</p>}
+    </div>
+  )
+}
+
+function ScoreBadge({ score }) {
+  const cls =
+    score >= 700
+      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+      : score >= 550
+        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+        : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+  return (
+    <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${cls}`}>
+      {score} credit score
+    </span>
+  )
+}

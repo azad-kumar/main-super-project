@@ -93,6 +93,11 @@ export default function LoanTracking() {
   }
 
   const pages = Math.max(1, Math.ceil(total / 25))
+  const todayIso = new Date().toISOString().slice(0, 10)
+  const nextDue = detail ? nextUpcomingDue(detail, todayIso) : null
+  const pastDueCount = detail
+    ? detail.installments.filter((i) => installmentState(i, todayIso) === 'past_due').length
+    : 0
 
   return (
     <div className="space-y-5">
@@ -233,21 +238,60 @@ export default function LoanTracking() {
                   </div>
                   <button className="text-xs text-slate-400 hover:text-white" onClick={() => { setSelectedId(null); setDetail(null) }}>Close</button>
                 </div>
+                <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+                  <Fact
+                    label="Original loan"
+                    value={money(detail.loan.amount)}
+                    sub={`${detail.loan.interest_rate}% · ${detail.loan.tenure_months} mo`}
+                  />
+                  <Fact label="Monthly payment (EMI)" value={money(detail.loan.monthly_payment)} />
+                  <Fact
+                    label="Outstanding balance"
+                    value={money(detail.loan.outstanding_balance)}
+                    tone={detail.loan.outstanding_balance > 0 ? 'text-amber-300' : 'text-emerald-300'}
+                  />
+                  <Fact
+                    label="Amount past due"
+                    value={money(detail.amount_due_now)}
+                    tone={detail.amount_due_now > 0 ? 'text-rose-300' : 'text-emerald-300'}
+                  />
+                </div>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                  <p>
+                    Payment schedule{' '}
+                    <span className="text-slate-600">
+                      ({detail.installments.length} of {detail.loan.tenure_months} installments)
+                    </span>
+                  </p>
+                  <p>
+                    <span className="text-rose-300">{pastDueCount} past due</span>
+                    {nextDue && <span className="ml-3">next due {nextDue}</span>}
+                  </p>
+                </div>
                 <div className="max-h-80 overflow-auto rounded-lg border border-slate-800">
                   <table className="w-full text-left text-xs">
                     <thead className="sticky top-0 bg-slate-800 text-slate-400">
-                      <tr><th className="px-3 py-2">Installment</th><th className="px-3 py-2">Due date</th><th className="px-3 py-2">Due</th><th className="px-3 py-2">Paid</th><th className="px-3 py-2">Status</th></tr>
+                      <tr><th className="px-3 py-2">Installment</th><th className="px-3 py-2">Due date</th><th className="px-3 py-2">Due</th><th className="px-3 py-2">Paid</th><th className="px-3 py-2">Remaining</th><th className="px-3 py-2">Status</th></tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
-                      {detail.installments.map((installment) => (
-                        <tr key={installment.installment_number}>
-                          <td className="px-3 py-2">{installment.installment_number}</td>
-                          <td className="px-3 py-2">{installment.due_date}</td>
-                          <td className="px-3 py-2">{money(installment.amount_due)}</td>
-                          <td className="px-3 py-2">{money(installment.amount_paid)}</td>
-                          <td className="px-3 py-2">{installment.status}</td>
-                        </tr>
-                      ))}
+                      {detail.installments.map((installment) => {
+                        const state = installmentState(installment, todayIso)
+                        const badge = INSTALLMENT_BADGE[state]
+                        return (
+                          <tr key={installment.installment_number}>
+                            <td className="px-3 py-2">{installment.installment_number}</td>
+                            <td className="px-3 py-2">{installment.due_date}</td>
+                            <td className="px-3 py-2">{money(installment.amount_due)}</td>
+                            <td className="px-3 py-2">{money(installment.amount_paid)}</td>
+                            <td className="px-3 py-2">{money(installment.remaining)}</td>
+                            <td className="px-3 py-2">
+                              <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                            </td>
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -255,8 +299,13 @@ export default function LoanTracking() {
               <div className="space-y-4">
                 <form onSubmit={submitPayment} className="space-y-3 rounded-lg border border-slate-800 p-3">
                   <h4 className="text-sm font-semibold">Record a payment</h4>
+                  {detail.amount_due_now > 0 && (
+                    <p className="text-xs text-slate-400">
+                      {money(detail.amount_due_now)} currently past due (installments due on or before today that are still owing).
+                    </p>
+                  )}
                   <label className="block text-xs text-slate-400">
-                    Amount (up to overdue installments)
+                    Payment amount (applies to the oldest past-due installments first)
                     <input className={`${control} mt-1 w-full`} type="number" min="0.01" step="0.01" max={items.find((loan) => loan.loan_id === selectedId)?.overdue_amount} required value={payment.amount} onChange={(event) => setPayment({ ...payment, amount: event.target.value })} />
                   </label>
                   <label className="block text-xs text-slate-400">
@@ -302,4 +351,38 @@ function Metric({ label, value, tone = 'text-slate-100' }) {
 function money(value) {
   if (value == null || value === '') return '—'
   return '$' + Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 })
+}
+
+// Derive a financially-meaningful status per installment from its payment
+// state and due date, instead of showing the raw stored "scheduled" flag
+// (which is wrong for installments that are already past due).
+const INSTALLMENT_BADGE = {
+  paid: { label: 'Paid', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' },
+  past_due: { label: 'Past due', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40' },
+  upcoming: { label: 'Upcoming', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/40' },
+}
+
+function installmentState(inst, todayIso) {
+  if (inst.amount_due - inst.amount_paid <= 0.005) return 'paid'
+  return inst.due_date < todayIso ? 'past_due' : 'upcoming'
+}
+
+// Next installments still owing from today onward (earliest first).
+function nextUpcomingDue(detail, todayIso) {
+  return (
+    detail.installments
+      .filter((i) => i.remaining > 0.005 && i.due_date >= todayIso)
+      .map((i) => i.due_date)
+      .sort()[0] || null
+  )
+}
+
+function Fact({ label, value, tone = 'text-slate-100', sub }) {
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+      <p className="text-xs uppercase tracking-wide text-slate-500">{label}</p>
+      <p className={`mt-1 text-lg font-semibold ${tone}`}>{value}</p>
+      {sub && <p className="mt-0.5 text-xs text-slate-500">{sub}</p>}
+    </div>
+  )
 }

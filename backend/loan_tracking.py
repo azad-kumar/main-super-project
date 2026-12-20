@@ -85,7 +85,12 @@ def _tracked_loans(country: Optional[str] = None, state: Optional[str] = None) -
                (SELECT COALESCE(SUM(i.amount_due-i.amount_paid),0)
                 FROM loan_installments i
                 WHERE i.loan_id=l.loan_id AND i.amount_paid < i.amount_due
-                  AND i.due_date <= :today) AS overdue_amount
+                  AND i.due_date <= :today) AS overdue_amount,
+               (SELECT COALESCE(SUM(i.amount_due-i.amount_paid),0)
+                FROM loan_installments i
+                WHERE i.loan_id=l.loan_id) AS schedule_remaining,
+               (SELECT COUNT(*) FROM loan_installments i
+                WHERE i.loan_id=l.loan_id) AS schedule_rows
         FROM loans l JOIN customers c ON c.customer_id=l.customer_id
         WHERE {' AND '.join(clauses)}
         ORDER BY l.loan_id
@@ -119,19 +124,52 @@ def _tracked_loans(country: Optional[str] = None, state: Optional[str] = None) -
     return tracked
 
 
+def _resync_loan_balances() -> None:
+    """Keep loans.outstanding_balance equal to the schedule's remaining amount.
+
+    After every payment (and after the demo seed) the loan-level balance is
+    recomputed from the installments so the two numbers always reconcile on the
+    UI.
+    """
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                UPDATE loans SET outstanding_balance = (
+                    SELECT COALESCE(SUM(amount_due - amount_paid), 0)
+                    FROM loan_installments i WHERE i.loan_id = loans.loan_id
+                )
+                """
+            )
+        )
+
+
 def seed_demo_installments() -> int:
-    """Create a rolling payment schedule for existing synthetic live loans once."""
+    """Build a reconciling payment schedule for live synthetic loans (once).
+
+    The schedule is the source of truth: it is built flat (equal installments
+    that exactly sum to the current outstanding balance) and sets
+    ``loans.monthly_payment`` to that EMI, so the UI's "Outstanding balance",
+    "Monthly payment", and the per-installment rows all reconcile. For overdue
+    loans the first installment is back-dated to the delinquency date so DPD /
+    SMA classification stays meaningful; the rest are projected forward.
+
+    Runs only when the installments table is empty (first run), so recorded
+    payments are preserved across restarts.
+    """
     today = date.today()
-    horizon = today + timedelta(days=365)
     with engine.connect() as conn:
         existing = conn.execute(text("SELECT COUNT(*) FROM loan_installments")).scalar_one()
         if existing:
             return 0
+
+    horizon = today + timedelta(days=365)
+    with engine.connect() as conn:
         loans = conn.execute(
             text(
                 """
                 SELECT l.loan_id, l.status, l.monthly_payment, l.tenure_months,
-                       c.max_overdue_days
+                       l.outstanding_balance, c.max_overdue_days
                 FROM loans l JOIN customers c ON c.customer_id=l.customer_id
                 WHERE l.status IN ('active','overdue') AND l.outstanding_balance > 0
                 ORDER BY l.loan_id
@@ -143,26 +181,42 @@ def seed_demo_installments() -> int:
     batch = []
     with engine.begin() as conn:
         for loan in loans:
+            balance = max(0.0, float(loan["outstanding_balance"] or 0))
+            if balance <= 0:
+                continue
+            # Anchor the first installment: overdue -> back-dated by DPD,
+            # active -> next month.
             if loan["status"] == "overdue":
-                dpd = max(30, min(int(loan["max_overdue_days"] or 0), 3650))
-                due = today - timedelta(days=dpd)
+                dpd = max(1, min(int(loan["max_overdue_days"] or 0), 365))
+                first_due = today - timedelta(days=dpd)
             else:
-                due = today + timedelta(days=30)
-            number = 1
-            last_number = max(1, int(loan["tenure_months"] or 1))
-            while due <= horizon and number <= last_number:
+                first_due = _add_month(today)
+            # Build the actual list of due dates inside the horizon, then split
+            # the balance evenly across *exactly those* dates so the schedule
+            # sums to the balance (EMI × count == outstanding).
+            dates = []
+            due = first_due
+            while due <= horizon and len(dates) < 120:
+                dates.append(due)
+                due = _add_month(due)
+            if not dates:
+                continue
+            n = len(dates)
+            emi = round(balance / n, 2)
+            # Put the last installment's due at the residual so the total is
+            # exactly the balance (absorbs the per-row cent rounding).
+            amounts = [emi] * (n - 1) + [round(balance - emi * (n - 1), 2)]
+            for number, (due, amount) in enumerate(zip(dates, amounts), start=1):
                 batch.append(
                     {
                         "loan_id": loan["loan_id"],
                         "installment_number": number,
                         "due_date": due,
-                        "amount_due": float(loan["monthly_payment"]),
+                        "amount_due": amount,
                         "amount_paid": 0.0,
                         "status": "scheduled",
                     }
                 )
-                number += 1
-                due = _add_month(due)
                 if len(batch) >= 3000:
                     conn.execute(
                         text(
@@ -170,7 +224,6 @@ def seed_demo_installments() -> int:
                             INSERT INTO loan_installments
                             (loan_id, installment_number, due_date, amount_due, amount_paid, status)
                             VALUES (:loan_id, :installment_number, :due_date, :amount_due, :amount_paid, :status)
-                            ON CONFLICT (loan_id, installment_number) DO NOTHING
                             """
                         ),
                         batch,
@@ -184,12 +237,25 @@ def seed_demo_installments() -> int:
                     INSERT INTO loan_installments
                     (loan_id, installment_number, due_date, amount_due, amount_paid, status)
                     VALUES (:loan_id, :installment_number, :due_date, :amount_due, :amount_paid, :status)
-                    ON CONFLICT (loan_id, installment_number) DO NOTHING
                     """
                 ),
                 batch,
             )
             total += len(batch)
+        # Set the loan's EMI to the seeded flat installment so the "Monthly
+        # payment" figure matches the schedule rows (one bulk statement, not
+        # one per loan).
+        conn.execute(
+            text(
+                """
+                UPDATE loans SET monthly_payment = (
+                    SELECT i.amount_due FROM loan_installments i
+                    WHERE i.loan_id = loans.loan_id AND i.installment_number = 1
+                )
+                WHERE loans.loan_id IN (SELECT DISTINCT loan_id FROM loan_installments)
+                """
+            )
+        )
     return total
 
 
@@ -433,19 +499,16 @@ def record_payment(loan_id: int, body: PaymentBody) -> dict:
                 detail=f"Payment exceeds the amount currently due (${amount_due:.2f})",
             )
 
+        # Apply the payment to the oldest past-due installments first; the whole
+        # payment goes against principal so the loan-level balance is simply
+        # the schedule's remaining amount after the update (kept reconciled).
         remaining_payment = body.amount
-        balance = float(loan["outstanding_balance"])
-        annual_rate = float(loan["interest_rate"])
-        applied_interest = 0.0
-        applied_principal = 0.0
         for installment in due_rows:
             if remaining_payment <= 0.005:
                 break
             due_remaining = float(installment["amount_due"]) - float(installment["amount_paid"])
             allocation = min(remaining_payment, due_remaining)
-            interest_due = min(allocation, balance * annual_rate / 100 / 12)
-            principal_due = min(max(0.0, allocation - interest_due), balance)
-            paid_total = float(installment["amount_paid"]) + allocation
+            paid_total = min(float(installment["amount_due"]), float(installment["amount_paid"]) + allocation)
             status = "paid" if paid_total + 0.005 >= float(installment["amount_due"]) else "partial"
             conn.execute(
                 text(
@@ -455,17 +518,28 @@ def record_payment(loan_id: int, body: PaymentBody) -> dict:
                     """
                 ),
                 {
-                    "amount_paid": min(paid_total, float(installment["amount_due"])),
+                    "amount_paid": paid_total,
                     "status": status,
                     "installment_id": installment["installment_id"],
                 },
             )
-            applied_interest += interest_due
-            applied_principal += principal_due
-            balance = max(0.0, balance - principal_due)
             remaining_payment -= allocation
 
-        new_balance = round(max(0.0, float(loan["outstanding_balance"]) - applied_principal), 2)
+        # Reconcile the loan-level balance to the schedule so the two always add up.
+        new_balance = round(
+            float(
+                conn.execute(
+                    text(
+                        """
+                        SELECT COALESCE(SUM(amount_due - amount_paid), 0)
+                        FROM loan_installments WHERE loan_id=:loan_id
+                        """
+                    ),
+                    {"loan_id": loan_id},
+                ).scalar()
+            ),
+            2,
+        )
         remaining_due = conn.execute(
             text(
                 """
@@ -499,8 +573,8 @@ def record_payment(loan_id: int, body: PaymentBody) -> dict:
                 "paid_at": body.paid_at,
                 "amount": body.amount,
                 "reference": body.reference,
-                "principal": round(applied_principal, 2),
-                "interest": round(applied_interest, 2),
+                "principal": round(body.amount, 2),
+                "interest": 0.0,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             },
         )

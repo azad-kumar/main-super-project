@@ -2,7 +2,7 @@
 Generate a synthetic customer + loan database for the Super Credit Analyst.
 
 Tables written to data/credit_analyst.db:
-  customers - one row per customer with profile + bureau aggregates
+  customers - one row per customer with profile + bureau aggregates + masked CX fields
   loans     - current + historical loans per customer
 
 Fully vectorized so generation finishes in seconds for 50k customers / 150k loans.
@@ -50,40 +50,23 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-# Macro snapshot (per country) - the pricing engine's bundled fallback.
-# policy_rate / cpi_yoy / unemployment are plausible 2026 values in USD terms.
-MACRO_SNAPSHOT = {
-    "USA":          {"policy_rate": 4.5,  "cpi_yoy": 2.6, "unemployment": 4.1},
-    "India":        {"policy_rate": 6.5,  "cpi_yoy": 4.9, "unemployment": 7.6},
-    "Germany":      {"policy_rate": 2.9,  "cpi_yoy": 2.2, "unemployment": 3.8},
-    "Brazil":       {"policy_rate": 11.5, "cpi_yoy": 4.4, "unemployment": 7.9},
-    "UK":           {"policy_rate": 4.0,  "cpi_yoy": 2.7, "unemployment": 4.4},
-    "France":       {"policy_rate": 3.4,  "cpi_yoy": 2.3, "unemployment": 7.1},
-    "Japan":        {"policy_rate": 0.8,  "cpi_yoy": 1.8, "unemployment": 2.6},
-    "Mexico":       {"policy_rate": 8.5,  "cpi_yoy": 4.1, "unemployment": 2.9},
-    "Australia":    {"policy_rate": 3.85, "cpi_yoy": 2.5, "unemployment": 4.2},
-    "South Africa": {"policy_rate": 7.25, "cpi_yoy": 3.8, "unemployment": 31.8},
-}
+def _mask_phone(phone_str: str) -> str:
+    s = str(phone_str)
+    if len(s) <= 4:
+        return s
+    return "XXX-XXX-" + s[-4:]
 
 
-def write_macro_snapshot() -> None:
-    import json as _json
-
-    out = {
-        country: {**vals, "as_of_date": TODAY.strftime("%Y-%m-%d")}
-        for country, vals in MACRO_SNAPSHOT.items()
-    }
-    path = DB_PATH.parent / "macro_snapshot.json"
-    path.write_text(_json.dumps(out, indent=2))
-    log(f"  macro snapshot -> {path}")
-
-
-def _emi(amount: float, annual_rate: float, months: int) -> float:
-    """Monthly payment for a reducing-balance loan."""
-    r = annual_rate / 100 / 12
-    if r == 0:
-        return amount / months
-    return amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
+def _mask_address(addr_str: str) -> str:
+    s = str(addr_str)
+    if not s or s.strip() == "":
+        return "---"
+    # Simple masking: show first 3 chars of city, state
+    parts = s.split(",")
+    city_part = parts[0] if parts else s
+    state_part = parts[-1] if len(parts) > 1 else ""
+    city_masked = ("XXX" + city_part[-3:]) if len(city_part) > 3 else city_part
+    return f"{city_masked}, {state_part}"
 
 
 def gen_customers(rng: np.random.Generator, n: int) -> pd.DataFrame:
@@ -119,12 +102,28 @@ def gen_customers(rng: np.random.Generator, n: int) -> pd.DataFrame:
     )
     credit_score = np.clip(base_score, 300, 850).astype(int)
 
-    # Past delinquency history: a PAST-payment-behavior attribute driven by
-    # credit risk, NOT by any specific loan's outcome. Most customers have no
-    # history; the riskier the profile, the deeper the historical overdue.
-    risk_hist = (850 - credit_score) / 550
-    hist_depth = rng.poisson(0.4 + risk_hist * 6.0, size=n) * rng.integers(1, 120, size=n)
-    max_overdue_days = np.where(rng.random(n) < 0.15 + risk_hist * 0.55, np.clip(hist_depth, 1, 365), 0)
+    # Masked phone: keep last 4 digits, mask the rest
+    phones = [_mask_phone(p) for p in rng.choice(["555-123-4567", "202-555-0123", "310-555-0199", "718-555-1234", "312-555-1234"], size=n)]
+
+    # Masked address: keep only city/state, mask other parts
+    def _mask_address(addr_str: str) -> str:
+        s = str(addr_str)
+        if not s or s.strip() == "":
+            return "---"
+        # Simple masking: show first 3 chars of city, state
+        parts = s.split(",")
+        city_part = parts[0] if parts else s
+        state_part = parts[-1] if len(parts) > 1 else ""
+        city_masked = ("XXX" + city_part[-3:]) if len(city_part) > 3 else city_part
+        return f"{city_masked}, {state_part}"
+
+    addresses = [_mask_address(a) for a in rng.choice([
+        "123 Main St, Anytown, USA",
+        "456 Oak Ave, Boston, MA",
+        "789 Pine Rd, Chicago, IL",
+        "101 Maple Dr, Denver, CO",
+        "202 Summit Dr, Seattle, WA"
+    ], size=n)]
 
     return pd.DataFrame({
         "customer_id": np.arange(1, n + 1),
@@ -133,7 +132,10 @@ def gen_customers(rng: np.random.Generator, n: int) -> pd.DataFrame:
         "education": education, "occupation": occupation,
         "employment_status": employment_status,
         "monthly_income": monthly_income, "credit_score": credit_score,
-        "max_overdue_days": max_overdue_days.astype(int),
+        "max_overdue_days": np.where(rng.random(n) < 0.15 + risk_mult * 0.55, np.clip(rng.poisson(0.4 + risk_hist * 6.0, size=n) * rng.integers(1, 120, size=n), 1, 365), 0).astype(int),
+        "phone": phones,
+        "address": addresses,
+        "previous_loans": rng.integers(0, 5, size=n),
     })
 
 
@@ -264,7 +266,6 @@ def main() -> None:
         customers.to_sql("customers", conn, if_exists="replace", index=False, chunksize=10_000)
         loans.to_sql("loans", conn, if_exists="replace", index=False, chunksize=10_000)
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_loans_customer ON loans(customer_id)"))
-        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_loans_disbursed ON loans(disbursed_date)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_country ON customers(country, state)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_customers_age ON customers(age)"))
     log(f"Done -> {DB_PATH}")

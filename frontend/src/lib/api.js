@@ -51,6 +51,8 @@ export const api = {
 
   filterMeta: () => req('/api/dashboard/filters/meta'),
 
+  customerProfile: (customerId) => req(`/api/customers/${customerId}`),
+
   trackingSummary: (filters = {}) => {
     const qs = new URLSearchParams(
       Object.entries(filters).filter(([, v]) => v).map(([k, v]) => [k, String(v)])
