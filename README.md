@@ -68,9 +68,9 @@ npm install
 npm run dev                                             # http://localhost:5173 (proxies /api -> :8000)
 ```
 
-### Render short-term API deployment
+### Render short-term deployment
 The repository pins Render to Python 3.11.9 in `.python-version`. For a Python web
-service with the repository root as its root directory, use:
+API service with the repository root as its root directory, use:
 
 ```bash
 pip install -r backend/requirements.txt && python backend/data_generator.py && python backend/train_model.py
@@ -79,7 +79,16 @@ pip install -r backend/requirements.txt && python backend/data_generator.py && p
 Use `uvicorn app:app --app-dir backend --host 0.0.0.0 --port $PORT` as the start
 command and `/health` as the health check path. The build command generates the
 synthetic database and model files that are excluded from Git. This service runs
-the API; deploy the Vite frontend separately as a static site.
+the API; deploy the Vite frontend separately as a Render Static Site:
+
+- Root Directory: `frontend`
+- Build Command: `npm install && npm run build`
+- Publish Directory: `dist`
+- Environment variable: `VITE_BACKEND_URL=https://<your-api-service>.onrender.com`
+
+After creating the Static Site, set `CORS_ORIGINS` on the API service to its
+Render URL (for example, `https://<your-frontend>.onrender.com`) and redeploy
+the API.
 
 ### 3. (Optional) Enable the AI chat
 Copy your Inception Labs key into `backend/.env`:

@@ -11,10 +11,12 @@ Routers:
   /api/dashboard/filters/meta GET  filter option lists
   /api/chat                POST  AI analyst assistant
 """
+import os
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from cors_config import get_cors_origins
 from api_loan import router as loan_router
 from api_dashboard import router as dashboard_router
 from api_chat import router as chat_router
@@ -36,13 +38,10 @@ app = FastAPI(
 # empty SQLite/Postgres does not produce 'no such table' 500s.
 init_schema()
 
-# Allow the Vite dev server (or any dev origin) to call the API.
+# Allow local development and the configured Render frontend to call the API.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=get_cors_origins(os.environ.get("CORS_ORIGINS", "")),
     allow_methods=["*"],
     allow_headers=["*"],
 )
