@@ -148,7 +148,8 @@ def recommended_amount(
     """The largest loan the customer can service without breaching DTI cap.
 
     = min(affordability, DTI cap, score band cap, requested, override)
-    Rounded down to the nearest 100.
+    Rounded down to the nearest 100 for amounts of at least 100. Smaller
+    requested amounts are preserved instead of rounding down to zero.
 
     `reference_rate` must be the annual rate the loan would actually be
     charged (e.g. the engine's own recommended_rate), so the affordability
@@ -169,6 +170,8 @@ def recommended_amount(
     if max_amount_override is not None:
         cap = min(cap, max_amount_override)
     amount = min(affordability, cap, requested_amount)
+    if amount < 100:
+        return float(amount)
     # Floor (never round up) so the DTI cap is never breached by rounding.
     return float(max(0.0, math.floor(amount / 100.0) * 100.0))
 

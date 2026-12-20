@@ -84,6 +84,10 @@ def test_amount_zero_when_no_headroom():
     assert recommended_amount(1_000, 400, 50_000, 48, 700) == 0.0
 
 
+def test_amount_below_rounding_increment_is_not_rounded_to_zero():
+    assert recommended_amount(5_000, 0, 50, 48, 645) == 50.0
+
+
 def test_amount_never_exceeds_request_or_score_cap():
     assert recommended_amount(10_000, 0, 2_000, 48, 800) <= 2_000
     # poor score band caps at 25k even with huge income
