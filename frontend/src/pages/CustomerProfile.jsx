@@ -47,6 +47,8 @@ export default function CustomerProfile() {
     }
   }, [customerId])
 
+  const overdueLoans = selected?.loans.filter((loan) => loan.status === 'overdue') || []
+
   return (
     <div className="space-y-6">
       {/* CX ID search */}
@@ -97,7 +99,10 @@ export default function CustomerProfile() {
                 <Info label="Education" value={selected.profile.education} />
                 <Info label="Occupation" value={selected.profile.occupation} />
                 <Info label="Employment" value={selected.profile.employment_status} />
-                <Info label="Max overdue days" value={String(selected.profile.max_overdue_days)} />
+                <Info
+                  label="Historical max overdue days"
+                  value={String(selected.profile.max_overdue_days)}
+                />
                 <Info label="Monthly income" value={fmtMoney(selected.profile.monthly_income)} />
                 <Info
                   label="Outstanding balance"
@@ -146,6 +151,34 @@ export default function CustomerProfile() {
                 ({selected.loans.length} loan(s), newest first)
               </span>
             </h3>
+            {selected.profile.max_overdue_days >= 30 && (
+              <div
+                role="note"
+                className={
+                  'rounded-xl border p-4 ' +
+                  (selected.profile.max_overdue_days >= 90
+                    ? 'border-rose-500/40 bg-rose-500/10'
+                    : 'border-amber-500/40 bg-amber-500/10')
+                }
+              >
+                <p className="text-sm font-semibold text-slate-100">
+                  Historical delinquency used in loan evaluation
+                </p>
+                <p className="mt-1 text-xs leading-5 text-slate-300">
+                  Customer-level maximum overdue history: {selected.profile.max_overdue_days} days.
+                  The evaluator may require manual review at 30+ days and decline at 90+ days.
+                  The source does not link this historical maximum to a specific loan, so it
+                  cannot identify which loan caused it.
+                </p>
+                <p className="mt-1 text-xs text-slate-300">
+                  {overdueLoans.length > 0
+                    ? `Currently overdue loan(s): ${overdueLoans
+                        .map((loan) => `#${loan.loan_id}`)
+                        .join(', ')}.`
+                    : 'None of the loans listed below is currently marked overdue.'}
+                </p>
+              </div>
+            )}
             {selected.loans.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center text-sm text-slate-500">
                 No loans on record for this customer yet.

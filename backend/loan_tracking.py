@@ -1,5 +1,7 @@
 """Loan installment tracking and days-past-due asset classification."""
 import calendar
+import json
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
@@ -7,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from api_dashboard import clear_cache as clear_dashboard_cache
 from db import engine
 
 router = APIRouter(prefix="/api/loans/tracking", tags=["loan tracking"])
@@ -23,6 +26,30 @@ DPD_BUCKETS = (
     {"code": "npa", "label": "NPA", "min_dpd": 91, "max_dpd": None,
      "meaning": "Interest income stops; provisions rise."},
 )
+_TRACKING_CACHE: dict[str, tuple[float, dict]] = {}
+_TRACKING_CACHE_TTL = 15
+_TRACKING_CACHE_LIMIT = 100
+
+
+def _cached_tracking(endpoint: str, filters: dict, producer) -> dict:
+    key = endpoint + ":" + json.dumps(
+        {"as_of": date.today().isoformat(), **filters},
+        sort_keys=True,
+        default=str,
+    )
+    hit = _TRACKING_CACHE.get(key)
+    if hit and time.time() - hit[0] < _TRACKING_CACHE_TTL:
+        return hit[1]
+    result = producer()
+    _TRACKING_CACHE[key] = (time.time(), result)
+    if len(_TRACKING_CACHE) > _TRACKING_CACHE_LIMIT:
+        oldest = min(_TRACKING_CACHE, key=lambda cache_key: _TRACKING_CACHE[cache_key][0])
+        _TRACKING_CACHE.pop(oldest, None)
+    return result
+
+
+def clear_tracking_cache() -> None:
+    _TRACKING_CACHE.clear()
 
 
 class PaymentBody(BaseModel):
@@ -60,40 +87,102 @@ def _as_date(value) -> Optional[date]:
     return date.fromisoformat(str(value)[:10])
 
 
-def _tracked_loans(country: Optional[str] = None, state: Optional[str] = None) -> list[dict]:
+def _tracked_loans(
+    country: Optional[str] = None,
+    state: Optional[str] = None,
+    status: Optional[str] = None,
+    age_min: Optional[int] = None,
+    age_max: Optional[int] = None,
+    credit_score_min: Optional[int] = None,
+    credit_score_max: Optional[int] = None,
+    overdue_days_min: Optional[int] = None,
+    overdue_days_max: Optional[int] = None,
+    loan_amount_min: Optional[float] = None,
+    loan_amount_max: Optional[float] = None,
+    risk_class: Optional[str] = None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
+    search: Optional[str] = None,
+) -> list[dict]:
     today = date.today()
     clauses = ["l.status IN ('active', 'overdue')", "l.outstanding_balance > 0"]
     params = {"today": today}
+    if status:
+        if status not in ("active", "overdue"):
+            return []
+        clauses.append("l.status = :status")
+        params["status"] = status
     if country:
         clauses.append("c.country = :country")
         params["country"] = country
     if state:
         clauses.append("c.state = :state")
         params["state"] = state
+    for column, key, value, operator in (
+        ("c.age", "age_min", age_min, ">="),
+        ("c.age", "age_max", age_max, "<="),
+        ("c.credit_score", "credit_score_min", credit_score_min, ">="),
+        ("c.credit_score", "credit_score_max", credit_score_max, "<="),
+        ("c.max_overdue_days", "overdue_days_min", overdue_days_min, ">="),
+        ("c.max_overdue_days", "overdue_days_max", overdue_days_max, "<="),
+        ("l.amount", "loan_amount_min", loan_amount_min, ">="),
+        ("l.amount", "loan_amount_max", loan_amount_max, "<="),
+        ("l.disbursed_date", "from_date", from_date, ">="),
+        ("l.disbursed_date", "to_date", to_date, "<="),
+    ):
+        if value is not None:
+            clauses.append(f"{column} {operator} :{key}")
+            params[key] = value
+    if risk_class == "High":
+        clauses.append("(c.credit_score < 550 OR c.max_overdue_days >= 90)")
+    elif risk_class == "Medium":
+        clauses.append(
+            "((c.credit_score < 680 OR c.max_overdue_days >= 30) "
+            "AND NOT (c.credit_score < 550 OR c.max_overdue_days >= 90))"
+        )
+    elif risk_class == "Low":
+        clauses.append("(c.credit_score >= 700 AND c.max_overdue_days < 30)")
+    if search:
+        clauses.append(
+            "(CAST(l.loan_id AS TEXT) LIKE :search "
+            "OR CAST(l.customer_id AS TEXT) LIKE :search "
+            "OR lower(c.name) LIKE :search)"
+        )
+        params["search"] = f"%{search.casefold()}%"
 
     query = text(
         f"""
-        SELECT l.loan_id, l.customer_id, c.name, c.country, c.state,
-               l.amount, l.outstanding_balance, l.monthly_payment, l.interest_rate,
-               l.tenure_months, l.status,
-               (SELECT MIN(i.due_date) FROM loan_installments i
-                WHERE i.loan_id=l.loan_id AND i.amount_paid < i.amount_due
-                  AND i.due_date <= :today) AS oldest_unpaid_due_date,
-               (SELECT MIN(i.due_date) FROM loan_installments i
-                WHERE i.loan_id=l.loan_id AND i.amount_paid < i.amount_due
-                  AND i.due_date > :today) AS next_due_date,
-               (SELECT COALESCE(SUM(i.amount_due-i.amount_paid),0)
-                FROM loan_installments i
-                WHERE i.loan_id=l.loan_id AND i.amount_paid < i.amount_due
-                  AND i.due_date <= :today) AS overdue_amount,
-               (SELECT COALESCE(SUM(i.amount_due-i.amount_paid),0)
-                FROM loan_installments i
-                WHERE i.loan_id=l.loan_id) AS schedule_remaining,
-               (SELECT COUNT(*) FROM loan_installments i
-                WHERE i.loan_id=l.loan_id) AS schedule_rows
-        FROM loans l JOIN customers c ON c.customer_id=l.customer_id
-        WHERE {' AND '.join(clauses)}
-        ORDER BY l.loan_id
+        WITH filtered_loans AS (
+            SELECT l.loan_id, l.customer_id, c.name, c.country, c.state,
+                   c.age, c.credit_score, c.max_overdue_days,
+                   l.amount, l.outstanding_balance, l.monthly_payment, l.interest_rate,
+                   l.tenure_months, l.status, l.disbursed_date
+            FROM loans l JOIN customers c ON c.customer_id=l.customer_id
+            WHERE {' AND '.join(clauses)}
+        ),
+        schedule AS (
+            SELECT i.loan_id,
+                   MIN(CASE WHEN i.amount_paid < i.amount_due AND i.due_date <= :today
+                            THEN i.due_date END) AS oldest_unpaid_due_date,
+                   MIN(CASE WHEN i.amount_paid < i.amount_due AND i.due_date > :today
+                            THEN i.due_date END) AS next_due_date,
+                   SUM(CASE WHEN i.amount_paid < i.amount_due AND i.due_date <= :today
+                            THEN i.amount_due - i.amount_paid ELSE 0 END) AS overdue_amount,
+                   SUM(i.amount_due - i.amount_paid) AS schedule_remaining,
+                   COUNT(*) AS schedule_rows
+            FROM loan_installments i JOIN filtered_loans f ON f.loan_id=i.loan_id
+            GROUP BY i.loan_id
+        )
+        SELECT f.loan_id, f.customer_id, f.name, f.country, f.state,
+               f.age, f.credit_score, f.max_overdue_days,
+               f.amount, f.outstanding_balance, f.monthly_payment, f.interest_rate,
+               f.tenure_months, f.status,
+               s.oldest_unpaid_due_date, s.next_due_date,
+               COALESCE(s.overdue_amount, 0) AS overdue_amount,
+               COALESCE(s.schedule_remaining, 0) AS schedule_remaining,
+               COALESCE(s.schedule_rows, 0) AS schedule_rows
+        FROM filtered_loans f LEFT JOIN schedule s ON s.loan_id=f.loan_id
+        ORDER BY f.loan_id
         """
     )
     with engine.connect() as conn:
@@ -122,6 +211,47 @@ def _tracked_loans(country: Optional[str] = None, state: Optional[str] = None) -
             item["npa_stage"] = None
         tracked.append(item)
     return tracked
+
+
+def _filter_tracked_rows(
+    rows: list[dict],
+    classification: Optional[str] = None,
+    days_past_due_min: Optional[int] = None,
+    days_past_due_max: Optional[int] = None,
+    overdue_amount_min: Optional[float] = None,
+    overdue_amount_max: Optional[float] = None,
+    outstanding_min: Optional[float] = None,
+    outstanding_max: Optional[float] = None,
+    due_date_from: Optional[date] = None,
+    due_date_to: Optional[date] = None,
+) -> list[dict]:
+    if classification:
+        rows = [r for r in rows if r["asset_class_code"] == classification]
+    if days_past_due_min is not None:
+        rows = [r for r in rows if r["days_past_due"] >= days_past_due_min]
+    if days_past_due_max is not None:
+        rows = [r for r in rows if r["days_past_due"] <= days_past_due_max]
+    if overdue_amount_min is not None:
+        rows = [r for r in rows if r["overdue_amount"] >= overdue_amount_min]
+    if overdue_amount_max is not None:
+        rows = [r for r in rows if r["overdue_amount"] <= overdue_amount_max]
+    if outstanding_min is not None:
+        rows = [r for r in rows if r["outstanding_balance"] >= outstanding_min]
+    if outstanding_max is not None:
+        rows = [r for r in rows if r["outstanding_balance"] <= outstanding_max]
+    if due_date_from is not None:
+        from_value = due_date_from.isoformat()
+        rows = [
+            r for r in rows
+            if (r["oldest_unpaid_due_date"] or r["next_due_date"]) >= from_value
+        ]
+    if due_date_to is not None:
+        to_value = due_date_to.isoformat()
+        rows = [
+            r for r in rows
+            if (r["oldest_unpaid_due_date"] or r["next_due_date"]) <= to_value
+        ]
+    return rows
 
 
 def _resync_loan_balances() -> None:
@@ -325,31 +455,27 @@ def _ensure_schedule_horizon() -> None:
             )
 
 
-@router.get("/summary")
-def tracking_summary(
-    country: Optional[str] = Query(None),
-    state: Optional[str] = Query(None),
-) -> dict:
-    _ensure_schedule_horizon()
-    rows = _tracked_loans(country, state)
+def _summarize_tracked_rows(rows: list[dict]) -> dict:
     buckets = []
     for bucket in DPD_BUCKETS:
-        in_bucket = [r for r in rows if r["asset_class_code"] == bucket["code"]]
+        in_bucket = [row for row in rows if row["asset_class_code"] == bucket["code"]]
         buckets.append(
             {
                 **bucket,
                 "loan_count": len(in_bucket),
-                "outstanding_balance": round(sum(r["outstanding_balance"] for r in in_bucket), 2),
-                "overdue_amount": round(sum(r["overdue_amount"] for r in in_bucket), 2),
+                "outstanding_balance": round(
+                    sum(row["outstanding_balance"] for row in in_bucket), 2
+                ),
+                "overdue_amount": round(sum(row["overdue_amount"] for row in in_bucket), 2),
             }
         )
-    npa_rows = [r for r in rows if r["asset_class_code"] == "npa"]
+    npa_rows = [row for row in rows if row["asset_class_code"] == "npa"]
     return {
         "as_of_date": date.today().isoformat(),
         "loans_tracked": len(rows),
         "npa_count": len(npa_rows),
-        "npa_balance": round(sum(r["outstanding_balance"] for r in npa_rows), 2),
-        "overdue_balance": round(sum(r["overdue_amount"] for r in rows), 2),
+        "npa_balance": round(sum(row["outstanding_balance"] for row in npa_rows), 2),
+        "overdue_balance": round(sum(row["overdue_amount"] for row in rows), 2),
         "buckets": buckets,
         "classification_note": (
             "Demonstration follows the provided DPD ladder. NPA aging is "
@@ -359,35 +485,135 @@ def tracking_summary(
     }
 
 
+@router.get("/summary")
+def tracking_summary(
+    country: Optional[str] = Query(None),
+    state: Optional[str] = Query(None),
+    status: Optional[str] = Query(
+        None, pattern="^(active|overdue|paid|defaulted|cancelled)$"
+    ),
+    age_min: Optional[int] = Query(None, ge=0),
+    age_max: Optional[int] = Query(None, ge=0),
+    credit_score_min: Optional[int] = Query(None, ge=300, le=850),
+    credit_score_max: Optional[int] = Query(None, ge=300, le=850),
+    overdue_days_min: Optional[int] = Query(None, ge=0),
+    overdue_days_max: Optional[int] = Query(None, ge=0),
+    loan_amount_min: Optional[float] = Query(None, ge=0),
+    loan_amount_max: Optional[float] = Query(None, ge=0),
+    risk_class: Optional[str] = Query(None, pattern="^(Low|Medium|High)$"),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    classification: Optional[str] = Query(
+        None, pattern="^(standard|sma_0|sma_1|sma_2|npa)$"
+    ),
+    search: Optional[str] = Query(None, max_length=80),
+    days_past_due_min: Optional[int] = Query(None, ge=0),
+    days_past_due_max: Optional[int] = Query(None, ge=0),
+    overdue_amount_min: Optional[float] = Query(None, ge=0),
+    overdue_amount_max: Optional[float] = Query(None, ge=0),
+    outstanding_min: Optional[float] = Query(None, ge=0),
+    outstanding_max: Optional[float] = Query(None, ge=0),
+    due_date_from: Optional[date] = Query(None),
+    due_date_to: Optional[date] = Query(None),
+) -> dict:
+    filters = locals().copy()
+
+    def calculate() -> dict:
+        _ensure_schedule_horizon()
+        rows = _tracked_loans(
+            country=country, state=state, status=status, age_min=age_min, age_max=age_max,
+            credit_score_min=credit_score_min, credit_score_max=credit_score_max,
+            overdue_days_min=overdue_days_min, overdue_days_max=overdue_days_max,
+            loan_amount_min=loan_amount_min, loan_amount_max=loan_amount_max,
+            risk_class=risk_class, from_date=from_date, to_date=to_date, search=search,
+        )
+        rows = _filter_tracked_rows(
+            rows, classification=classification,
+            days_past_due_min=days_past_due_min, days_past_due_max=days_past_due_max,
+            overdue_amount_min=overdue_amount_min, overdue_amount_max=overdue_amount_max,
+            outstanding_min=outstanding_min, outstanding_max=outstanding_max,
+            due_date_from=due_date_from, due_date_to=due_date_to,
+        )
+        return _summarize_tracked_rows(rows)
+
+    return _cached_tracking("summary", filters, calculate)
+
+
 @router.get("")
 def list_tracked_loans(
     classification: Optional[str] = Query(None, pattern="^(standard|sma_0|sma_1|sma_2|npa)$"),
     country: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
+    status: Optional[str] = Query(
+        None, pattern="^(active|overdue|paid|defaulted|cancelled)$"
+    ),
+    age_min: Optional[int] = Query(None, ge=0),
+    age_max: Optional[int] = Query(None, ge=0),
+    credit_score_min: Optional[int] = Query(None, ge=300, le=850),
+    credit_score_max: Optional[int] = Query(None, ge=300, le=850),
+    overdue_days_min: Optional[int] = Query(None, ge=0),
+    overdue_days_max: Optional[int] = Query(None, ge=0),
+    loan_amount_min: Optional[float] = Query(None, ge=0),
+    loan_amount_max: Optional[float] = Query(None, ge=0),
+    risk_class: Optional[str] = Query(None, pattern="^(Low|Medium|High)$"),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
     search: Optional[str] = Query(None, max_length=80),
+    days_past_due_min: Optional[int] = Query(None, ge=0),
+    days_past_due_max: Optional[int] = Query(None, ge=0),
+    overdue_amount_min: Optional[float] = Query(None, ge=0),
+    overdue_amount_max: Optional[float] = Query(None, ge=0),
+    outstanding_min: Optional[float] = Query(None, ge=0),
+    outstanding_max: Optional[float] = Query(None, ge=0),
+    due_date_from: Optional[date] = Query(None),
+    due_date_to: Optional[date] = Query(None),
+    sort_by: str = Query(
+        "loan_id",
+        pattern="^(loan_id|customer|days_past_due|overdue_amount|outstanding_balance|amount|due_date)$",
+    ),
+    sort_order: str = Query("asc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
 ) -> dict:
-    _ensure_schedule_horizon()
-    rows = _tracked_loans(country, state)
-    if classification:
-        rows = [r for r in rows if r["asset_class_code"] == classification]
-    if search:
-        term = search.casefold()
-        rows = [
-            r for r in rows
-            if term in str(r["loan_id"]).casefold()
-            or term in str(r["customer_id"]).casefold()
-            or term in str(r["name"]).casefold()
-        ]
-    total = len(rows)
-    start = (page - 1) * page_size
-    return {
-        "items": rows[start:start + page_size],
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-    }
+    filters = locals().copy()
+
+    def calculate() -> dict:
+        _ensure_schedule_horizon()
+        rows = _tracked_loans(
+            country=country, state=state, status=status, age_min=age_min, age_max=age_max,
+            credit_score_min=credit_score_min, credit_score_max=credit_score_max,
+            overdue_days_min=overdue_days_min, overdue_days_max=overdue_days_max,
+            loan_amount_min=loan_amount_min, loan_amount_max=loan_amount_max,
+            risk_class=risk_class, from_date=from_date, to_date=to_date, search=search,
+        )
+        rows = _filter_tracked_rows(
+            rows, classification=classification,
+            days_past_due_min=days_past_due_min, days_past_due_max=days_past_due_max,
+            overdue_amount_min=overdue_amount_min, overdue_amount_max=overdue_amount_max,
+            outstanding_min=outstanding_min, outstanding_max=outstanding_max,
+            due_date_from=due_date_from, due_date_to=due_date_to,
+        )
+        sort_keys = {
+            "loan_id": lambda row: row["loan_id"],
+            "customer": lambda row: row["name"].casefold(),
+            "days_past_due": lambda row: row["days_past_due"],
+            "overdue_amount": lambda row: row["overdue_amount"],
+            "outstanding_balance": lambda row: row["outstanding_balance"],
+            "amount": lambda row: row["amount"],
+            "due_date": lambda row: row["oldest_unpaid_due_date"] or row["next_due_date"],
+        }
+        rows.sort(key=sort_keys[sort_by], reverse=sort_order == "desc")
+        total = len(rows)
+        start = (page - 1) * page_size
+        return {
+            "items": rows[start:start + page_size],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": _summarize_tracked_rows(rows),
+        }
+
+    return _cached_tracking("list", filters, calculate)
 
 
 @router.get("/{loan_id}")
@@ -579,4 +805,6 @@ def record_payment(loan_id: int, body: PaymentBody) -> dict:
             },
         )
 
+    clear_tracking_cache()
+    clear_dashboard_cache()
     return loan_tracking_detail(loan_id)

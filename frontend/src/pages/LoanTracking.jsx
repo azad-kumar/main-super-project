@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
 
 const DPD_LABELS = {
@@ -18,41 +18,95 @@ const DPD_COLORS = {
 const control =
   'rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-500'
 
+const DEFAULT_FILTERS = {
+  search: '',
+  classification: '',
+  status: '',
+  country: '',
+  state: '',
+  risk_class: '',
+  age_min: null,
+  age_max: null,
+  credit_score_min: null,
+  credit_score_max: null,
+  overdue_days_min: null,
+  overdue_days_max: null,
+  loan_amount_min: null,
+  loan_amount_max: null,
+  days_past_due_min: null,
+  days_past_due_max: null,
+  overdue_amount_min: null,
+  overdue_amount_max: null,
+  outstanding_min: null,
+  outstanding_max: null,
+  from_date: '',
+  to_date: '',
+  due_date_from: '',
+  due_date_to: '',
+}
+
 export default function LoanTracking() {
   const [summary, setSummary] = useState(null)
   const [items, setItems] = useState([])
   const [total, setTotal] = useState(0)
-  const [classification, setClassification] = useState('')
-  const [search, setSearch] = useState('')
+  const [filters, setFilters] = useState(DEFAULT_FILTERS)
+  const [searchDraft, setSearchDraft] = useState('')
+  const [meta, setMeta] = useState(null)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
+  const [sortBy, setSortBy] = useState('days_past_due')
+  const [sortOrder, setSortOrder] = useState('desc')
   const [selectedId, setSelectedId] = useState(null)
   const [detail, setDetail] = useState(null)
   const [payment, setPayment] = useState({ amount: '', paid_at: new Date().toISOString().slice(0, 10), reference: '' })
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const requestSequence = useRef(0)
+
+  const requestFilters = useMemo(
+    () => ({ ...filters, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }),
+    [filters, page, pageSize, sortBy, sortOrder]
+  )
+
+  const updateFilters = useCallback((patch) => {
+    setFilters((current) => {
+      if (Object.entries(patch).every(([key, value]) => current[key] === value)) return current
+      return { ...current, ...patch }
+    })
+    setPage(1)
+  }, [])
+
+  useEffect(() => {
+    api.filterMeta().then(setMeta).catch((e) => setError(e.message))
+  }, [])
+
+  useEffect(() => {
+    const timer = setTimeout(() => updateFilters({ search: searchDraft.trim() }), 250)
+    return () => clearTimeout(timer)
+  }, [searchDraft, updateFilters])
 
   const reload = useCallback(async () => {
+    const sequence = ++requestSequence.current
     setLoading(true)
     setError('')
     try {
-      const filters = { classification, search, page, page_size: 25 }
-      const [nextSummary, nextLoans] = await Promise.all([
-        api.trackingSummary(),
-        api.trackedLoans(filters),
-      ])
-      setSummary(nextSummary)
+      const nextLoans = await api.trackedLoans(requestFilters)
+      if (sequence !== requestSequence.current) return
+      setSummary(nextLoans.summary)
       setItems(nextLoans.items)
       setTotal(nextLoans.total)
     } catch (e) {
-      setError(e.message)
+      if (sequence === requestSequence.current) setError(e.message)
     } finally {
-      setLoading(false)
+      if (sequence === requestSequence.current) setLoading(false)
     }
-  }, [classification, search, page])
+  }, [filters, requestFilters])
 
   useEffect(() => {
     reload()
+    return () => { requestSequence.current += 1 }
   }, [reload])
 
   async function openLoan(loanId) {
@@ -92,7 +146,13 @@ export default function LoanTracking() {
     }
   }
 
-  const pages = Math.max(1, Math.ceil(total / 25))
+  const pages = Math.max(1, Math.ceil(total / pageSize))
+  const activeFilters = Object.values(filters).filter((value) => value !== '' && value != null).length
+  const clearFilters = () => {
+    setFilters(DEFAULT_FILTERS)
+    setSearchDraft('')
+    setPage(1)
+  }
   const todayIso = new Date().toISOString().slice(0, 10)
   const nextDue = detail ? nextUpcomingDue(detail, todayIso) : null
   const pastDueCount = detail
@@ -159,28 +219,139 @@ export default function LoanTracking() {
             className={control}
             aria-label="Search loans"
             placeholder="Search loan, customer ID, or name"
-            value={search}
-            onChange={(event) => { setSearch(event.target.value); setPage(1) }}
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.target.value)}
           />
           <select
             className={control}
+            aria-label="Filter by current loan status"
+            value={filters.status}
+            onChange={(event) => updateFilters({ status: event.target.value })}
+          >
+            <option value="">All live statuses</option>
+            <option value="active">Active</option>
+            <option value="overdue">Currently overdue</option>
+          </select>
+          <select
+            className={control}
             aria-label="Filter by classification"
-            value={classification}
-            onChange={(event) => { setClassification(event.target.value); setPage(1) }}
+            value={filters.classification}
+            onChange={(event) => updateFilters({ classification: event.target.value })}
           >
             <option value="">All classifications</option>
             {Object.entries(DPD_LABELS).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
           </select>
+          <select
+            className={control}
+            aria-label="Filter by country"
+            value={filters.country}
+            onChange={(event) => updateFilters({ country: event.target.value, state: '' })}
+          >
+            <option value="">All countries</option>
+            {(meta?.countries || []).map((country) => <option key={country}>{country}</option>)}
+          </select>
+          <select
+            className={control}
+            aria-label="Filter by state or region"
+            value={filters.state}
+            disabled={!filters.country}
+            onChange={(event) => updateFilters({ state: event.target.value })}
+          >
+            <option value="">All states</option>
+            {(meta?.states?.[filters.country] || []).map((state) => <option key={state}>{state}</option>)}
+          </select>
+          <button
+            className={control}
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((open) => !open)}
+          >
+            {advancedOpen ? 'Hide advanced' : 'Advanced'}
+          </button>
+          {activeFilters > 0 && (
+            <button className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800" onClick={clearFilters}>
+              Clear all ({activeFilters})
+            </button>
+          )}
         </div>
+        {advancedOpen && (
+          <div className="grid gap-3 border-b border-slate-800 p-4 sm:grid-cols-2 xl:grid-cols-4">
+            <RangeFilter label="Customer age" min={filters.age_min} max={filters.age_max}
+              onMin={(value) => updateFilters({ age_min: value })} onMax={(value) => updateFilters({ age_max: value })}
+              minBound={18} maxBound={100} />
+            <RangeFilter label="Credit score" min={filters.credit_score_min} max={filters.credit_score_max}
+              onMin={(value) => updateFilters({ credit_score_min: value })} onMax={(value) => updateFilters({ credit_score_max: value })}
+              minBound={300} maxBound={850} />
+            <RangeFilter label="Historical overdue days" min={filters.overdue_days_min} max={filters.overdue_days_max}
+              onMin={(value) => updateFilters({ overdue_days_min: value })} onMax={(value) => updateFilters({ overdue_days_max: value })}
+              minBound={0} maxBound={3650} />
+            <RangeFilter label="Days past due (current)" min={filters.days_past_due_min} max={filters.days_past_due_max}
+              onMin={(value) => updateFilters({ days_past_due_min: value })} onMax={(value) => updateFilters({ days_past_due_max: value })}
+              minBound={0} maxBound={3650} />
+            <RangeFilter label="Original loan amount ($)" min={filters.loan_amount_min} max={filters.loan_amount_max}
+              onMin={(value) => updateFilters({ loan_amount_min: value })} onMax={(value) => updateFilters({ loan_amount_max: value })}
+              minBound={0} maxBound={100000000} step={100} />
+            <RangeFilter label="Overdue amount ($)" min={filters.overdue_amount_min} max={filters.overdue_amount_max}
+              onMin={(value) => updateFilters({ overdue_amount_min: value })} onMax={(value) => updateFilters({ overdue_amount_max: value })}
+              minBound={0} maxBound={100000000} step={100} />
+            <RangeFilter label="Outstanding balance ($)" min={filters.outstanding_min} max={filters.outstanding_max}
+              onMin={(value) => updateFilters({ outstanding_min: value })} onMax={(value) => updateFilters({ outstanding_max: value })}
+              minBound={0} maxBound={100000000} step={100} />
+            <DateRangeFilter label="Disbursement date" from={filters.from_date} to={filters.to_date}
+              onFrom={(value) => updateFilters({ from_date: value })} onTo={(value) => updateFilters({ to_date: value })} />
+            <DateRangeFilter label="Payment due date" from={filters.due_date_from} to={filters.due_date_to}
+              onFrom={(value) => updateFilters({ due_date_from: value })} onTo={(value) => updateFilters({ due_date_to: value })} />
+            <label className="block text-xs text-slate-400">
+              Customer risk class
+              <select className={`${control} mt-1 w-full`} value={filters.risk_class}
+                onChange={(event) => updateFilters({ risk_class: event.target.value })}>
+                <option value="">All risk classes</option>
+                <option value="Low">Low</option>
+                <option value="Medium">Medium</option>
+                <option value="High">High</option>
+              </select>
+            </label>
+            <label className="block text-xs text-slate-400">
+              Sort by
+              <select className={`${control} mt-1 w-full`} value={sortBy} onChange={(event) => setSortBy(event.target.value)}>
+                <option value="days_past_due">Days past due</option>
+                <option value="overdue_amount">Overdue amount</option>
+                <option value="outstanding_balance">Outstanding balance</option>
+                <option value="due_date">Due date</option>
+                <option value="amount">Original loan amount</option>
+                <option value="customer">Customer name</option>
+                <option value="loan_id">Loan ID</option>
+              </select>
+            </label>
+            <label className="block text-xs text-slate-400">
+              Sort direction
+              <select className={`${control} mt-1 w-full`} value={sortOrder} onChange={(event) => setSortOrder(event.target.value)}>
+                <option value="desc">Highest / latest first</option>
+                <option value="asc">Lowest / earliest first</option>
+              </select>
+            </label>
+          </div>
+        )}
         {error && <p role="alert" className="m-4 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">{error}</p>}
+        <div className="flex items-center justify-between px-4 pt-3 text-xs text-slate-500">
+          <span>{total.toLocaleString()} matching accounts{loading ? ' · updating…' : ''}</span>
+          <label className="flex items-center gap-2">
+            Rows
+            <select className={control} value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>
+              {[25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
+            </select>
+          </label>
+        </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-sm">
+          <table className="w-full min-w-[1080px] text-left text-sm">
             <thead className="text-xs uppercase text-slate-500">
               <tr>
                 <th className="px-4 py-3">Loan</th>
                 <th className="px-4 py-3">Customer</th>
+                <th className="px-4 py-3">Credit score</th>
+                <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">DPD / class</th>
-                <th className="px-4 py-3">Oldest unpaid due</th>
+                <th className="px-4 py-3">Due date</th>
+                <th className="px-4 py-3">Original amount</th>
                 <th className="px-4 py-3">Overdue amount</th>
                 <th className="px-4 py-3">Outstanding</th>
                 <th className="px-4 py-3"></th>
@@ -194,11 +365,14 @@ export default function LoanTracking() {
                     <span>{loan.name}</span>
                     <span className="block text-xs text-slate-500">{loan.country} · {loan.state}</span>
                   </td>
+                  <td className="px-4 py-3">{loan.credit_score ?? '—'}</td>
+                  <td className="px-4 py-3 capitalize">{loan.status}</td>
                   <td className={`px-4 py-3 ${DPD_COLORS[loan.asset_class_code]}`}>
                     {loan.days_past_due} days · {loan.asset_classification}
                     {loan.npa_stage && <span className="block text-xs">{loan.npa_stage}</span>}
                   </td>
-                  <td className="px-4 py-3 text-slate-400">{loan.oldest_unpaid_due_date || '—'}</td>
+                  <td className="px-4 py-3 text-slate-400">{loan.oldest_unpaid_due_date || loan.next_due_date || '—'}</td>
+                  <td className="px-4 py-3">{money(loan.amount)}</td>
                   <td className="px-4 py-3">{money(loan.overdue_amount)}</td>
                   <td className="px-4 py-3">{money(loan.outstanding_balance)}</td>
                   <td className="px-4 py-3">
@@ -209,7 +383,7 @@ export default function LoanTracking() {
                 </tr>
               ))}
               {!items.length && (
-                <tr><td colSpan="7" className="px-4 py-8 text-center text-slate-500">{loading ? 'Loading loans…' : 'No accounts match these filters.'}</td></tr>
+                <tr><td colSpan="10" className="px-4 py-8 text-center text-slate-500">{loading ? 'Loading loans…' : 'No accounts match these filters.'}</td></tr>
               )}
             </tbody>
           </table>
@@ -336,6 +510,46 @@ export default function LoanTracking() {
         </section>
       )}
     </div>
+  )
+}
+
+function RangeFilter({
+  label,
+  min,
+  max,
+  onMin,
+  onMax,
+  minBound = 0,
+  maxBound,
+  step = 1,
+}) {
+  const parse = (value) => value === '' ? null : Number(value)
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-1 text-xs text-slate-400">{label}</legend>
+      <div className="grid grid-cols-2 gap-2">
+        <input aria-label={`${label} minimum`} type="number" className={`${control} min-w-0`}
+          placeholder="Min" min={minBound} max={maxBound} step={step} value={min ?? ''}
+          onChange={(event) => onMin(parse(event.target.value))} />
+        <input aria-label={`${label} maximum`} type="number" className={`${control} min-w-0`}
+          placeholder="Max" min={minBound} max={maxBound} step={step} value={max ?? ''}
+          onChange={(event) => onMax(parse(event.target.value))} />
+      </div>
+    </fieldset>
+  )
+}
+
+function DateRangeFilter({ label, from, to, onFrom, onTo }) {
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-1 text-xs text-slate-400">{label}</legend>
+      <div className="grid grid-cols-2 gap-2">
+        <input aria-label={`${label} from`} type="date" className={`${control} min-w-0`}
+          value={from || ''} onChange={(event) => onFrom(event.target.value)} />
+        <input aria-label={`${label} to`} type="date" className={`${control} min-w-0`}
+          value={to || ''} onChange={(event) => onTo(event.target.value)} />
+      </div>
+    </fieldset>
   )
 }
 

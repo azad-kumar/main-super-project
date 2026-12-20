@@ -87,6 +87,7 @@ def test_record_payment_clears_installment_and_updates_balance(monkeypatch):
             {"due": (today + timedelta(days=60)).isoformat()},
         )
     monkeypatch.setattr(loan_tracking, "engine", test_engine)
+    loan_tracking._TRACKING_CACHE["stale-result"] = (0, {"items": []})
 
     updated = loan_tracking.record_payment(
         1,
@@ -100,3 +101,4 @@ def test_record_payment_clears_installment_and_updates_balance(monkeypatch):
     assert updated["loan"]["outstanding_balance"] == 200
     assert updated["loan"]["status"] == "active"
     assert updated["payments"][0]["amount"] == 100
+    assert loan_tracking._TRACKING_CACHE == {}

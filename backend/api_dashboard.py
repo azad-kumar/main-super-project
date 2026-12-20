@@ -6,11 +6,13 @@ Risk class business rule (deterministic, SQL-filterable, documented for the bank
   Low    : credit_score >= 700 AND max_overdue_days < 30
 
 All endpoints accept the same optional filters:
-  country, state, age_min, age_max, risk_class (Low|Medium|High),
+  country, state, age_min/max, credit_score_min/max, overdue_days_min/max,
+  loan_amount_min/max, risk_class (Low|Medium|High),
   status (active|overdue|paid|defaulted|cancelled), from_date, to_date
 """
 import json
 import time
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Query
@@ -22,7 +24,7 @@ router = APIRouter(prefix="/api/dashboard")
 
 # Tiny TTL cache for KPI/series queries (same pattern as the data-analyzer project)
 _CACHE: dict[str, tuple[float, dict]] = {}
-_CACHE_TTL = 120
+_CACHE_TTL = 15
 
 
 _RISK_SQL = {
@@ -48,6 +50,24 @@ def _where_clauses(f: dict) -> tuple[list[str], dict]:
     if f["age_max"] is not None:
         clauses.append("c.age <= :age_max")
         params["age_max"] = f["age_max"]
+    if f.get("credit_score_min") is not None:
+        clauses.append("c.credit_score >= :credit_score_min")
+        params["credit_score_min"] = f["credit_score_min"]
+    if f.get("credit_score_max") is not None:
+        clauses.append("c.credit_score <= :credit_score_max")
+        params["credit_score_max"] = f["credit_score_max"]
+    if f.get("overdue_days_min") is not None:
+        clauses.append("c.max_overdue_days >= :overdue_days_min")
+        params["overdue_days_min"] = f["overdue_days_min"]
+    if f.get("overdue_days_max") is not None:
+        clauses.append("c.max_overdue_days <= :overdue_days_max")
+        params["overdue_days_max"] = f["overdue_days_max"]
+    if f.get("loan_amount_min") is not None:
+        clauses.append("l.amount >= :loan_amount_min")
+        params["loan_amount_min"] = f["loan_amount_min"]
+    if f.get("loan_amount_max") is not None:
+        clauses.append("l.amount <= :loan_amount_max")
+        params["loan_amount_max"] = f["loan_amount_max"]
     if f["risk_class"]:
         clauses.append(_RISK_SQL[f["risk_class"]])
     if f["status"]:
@@ -91,6 +111,10 @@ def _cached(key: str, producer) -> dict:
     return out
 
 
+def clear_cache() -> None:
+    _CACHE.clear()
+
+
 def _cache_key(endpoint: str, f: dict) -> str:
     return f"{endpoint}:" + json.dumps(f, sort_keys=True, default=str)
 
@@ -109,19 +133,34 @@ def kpis(
     state: Optional[str] = Query(None),
     age_min: Optional[int] = Query(None, ge=0),
     age_max: Optional[int] = Query(None, ge=0),
+    credit_score_min: Optional[int] = Query(None, ge=300, le=850),
+    credit_score_max: Optional[int] = Query(None, ge=300, le=850),
+    overdue_days_min: Optional[int] = Query(None, ge=0),
+    overdue_days_max: Optional[int] = Query(None, ge=0),
+    loan_amount_min: Optional[float] = Query(None, ge=0),
+    loan_amount_max: Optional[float] = Query(None, ge=0),
     risk_class: Optional[str] = Query(None, pattern="^(Low|Medium|High)$"),
     status: Optional[str] = Query(None, pattern="^(active|overdue|paid|defaulted|cancelled)$"),
-    from_date: Optional[str] = Query(None),
-    to_date: Optional[str] = Query(None),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
 ) -> dict:
     """Portfolio health KPIs for the filtered customer population.
 
-    Customer filters shape who is in scope; `status`/date filters additionally
-    shape the loan-level aggregates.
+    Customer filters shape who is in scope; loan-level filters additionally
+    restrict the loan aggregates and distinct customer count to matching loans.
     """
-    f = dict(country=country, state=state, age_min=age_min, age_max=age_max,
-             risk_class=risk_class, status=status, from_date=from_date, to_date=to_date)
-    cust_from, cust_where, cust_params = _join(f, use_loan_filters=False)
+    f = dict(
+        country=country, state=state, age_min=age_min, age_max=age_max,
+        credit_score_min=credit_score_min, credit_score_max=credit_score_max,
+        overdue_days_min=overdue_days_min, overdue_days_max=overdue_days_max,
+        loan_amount_min=loan_amount_min, loan_amount_max=loan_amount_max,
+        risk_class=risk_class, status=status, from_date=from_date, to_date=to_date,
+    )
+    has_loan_scope = any(
+        value is not None
+        for value in (status, from_date, to_date, loan_amount_min, loan_amount_max)
+    )
+    cust_from, cust_where, cust_params = _join(f, use_loan_filters=has_loan_scope)
     loan_from, loan_where, loan_params = _join(f, use_loan_filters=True)
     # loan_where carries ALL conditions (customer + loan-level status/date),
     # so every KPI below is internally consistent with the active filters.
@@ -132,8 +171,11 @@ def kpis(
         with engine.connect() as conn:
             cust_rows = conn.execute(
                 text(f"""
-                    select count(*), round(coalesce(avg(c.max_overdue_days),0),1)
-                    {cust_from}{_where_kw(cust_where)}
+                    select count(*), round(coalesce(avg(scope.max_overdue_days),0),1)
+                    from (
+                        select distinct c.customer_id, c.max_overdue_days
+                        {cust_from}{_where_kw(cust_where)}
+                    ) as scope
                 """), cust_params,
             ).fetchone()
 
@@ -190,14 +232,25 @@ def series(
     state: Optional[str] = Query(None),
     age_min: Optional[int] = Query(None, ge=0),
     age_max: Optional[int] = Query(None, ge=0),
+    credit_score_min: Optional[int] = Query(None, ge=300, le=850),
+    credit_score_max: Optional[int] = Query(None, ge=300, le=850),
+    overdue_days_min: Optional[int] = Query(None, ge=0),
+    overdue_days_max: Optional[int] = Query(None, ge=0),
+    loan_amount_min: Optional[float] = Query(None, ge=0),
+    loan_amount_max: Optional[float] = Query(None, ge=0),
     risk_class: Optional[str] = Query(None, pattern="^(Low|Medium|High)$"),
     status: Optional[str] = Query(None, pattern="^(active|overdue|paid|defaulted|cancelled)$"),
-    from_date: Optional[str] = Query(None),
-    to_date: Optional[str] = Query(None),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
 ) -> dict:
     """Charts: risk mix, NPL by country, disbursement trend - all filtered."""
-    f = dict(country=country, state=state, age_min=age_min, age_max=age_max,
-             risk_class=risk_class, status=status, from_date=from_date, to_date=to_date)
+    f = dict(
+        country=country, state=state, age_min=age_min, age_max=age_max,
+        credit_score_min=credit_score_min, credit_score_max=credit_score_max,
+        overdue_days_min=overdue_days_min, overdue_days_max=overdue_days_max,
+        loan_amount_min=loan_amount_min, loan_amount_max=loan_amount_max,
+        risk_class=risk_class, status=status, from_date=from_date, to_date=to_date,
+    )
     loan_from, loan_where, loan_params = _join(f, use_loan_filters=True)
     live_cond = "l.status in ('active','overdue')" + _and_kw(loan_where)
     # Trend honors the user's date filters; no hardcoded window, so historical

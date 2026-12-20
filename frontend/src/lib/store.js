@@ -6,11 +6,25 @@ export const useFilters = create((set) => ({
   state: '',
   age_min: null,
   age_max: null,
+  credit_score_min: null,
+  credit_score_max: null,
+  overdue_days_min: null,
+  overdue_days_max: null,
+  loan_amount_min: null,
+  loan_amount_max: null,
   risk_class: '',
   status: '',
+  from_date: '',
+  to_date: '',
   set: (patch) => set((s) => ({ ...s, ...patch, ...(patch.country !== undefined ? { state: '' } : {}) })),
   reset: () =>
-    set({ country: '', state: '', age_min: null, age_max: null, risk_class: '', status: '' }),
+    set({
+      country: '', state: '', age_min: null, age_max: null,
+      credit_score_min: null, credit_score_max: null,
+      overdue_days_min: null, overdue_days_max: null,
+      loan_amount_min: null, loan_amount_max: null,
+      risk_class: '', status: '', from_date: '', to_date: '',
+    }),
 }))
 
 // Loan evaluation form state

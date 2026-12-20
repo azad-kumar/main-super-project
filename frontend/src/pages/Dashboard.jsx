@@ -18,23 +18,31 @@ export default function Dashboard() {
   const [series, setSeries] = useState(null)
   const [assetSummary, setAssetSummary] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [error, setError] = useState('')
 
-  const activeFilters = useMemo(
-    () => Object.entries(f).filter(([, v]) => v !== '' && v !== null),
+  const filterValues = useMemo(
+    () => Object.fromEntries(
+      Object.entries(f).filter(([key, value]) =>
+        !['set', 'reset'].includes(key) && value !== '' && value != null
+      )
+    ),
     [f]
   )
+  const activeFilters = Object.keys(filterValues).length
 
   useEffect(() => {
-    api.filterMeta().then(setMeta).catch(() => {})
+    api.filterMeta().then(setMeta).catch((e) => setError(e.message))
   }, [])
 
   useEffect(() => {
     let alive = true
     setLoading(true)
+    setError('')
     Promise.all([
-      api.kpis(f),
-      api.series(f),
-      api.trackingSummary({ country: f.country, state: f.state }),
+      api.kpis(filterValues),
+      api.series(filterValues),
+      api.trackingSummary(filterValues),
     ])
       .then(([k, s, assets]) => {
         if (!alive) return
@@ -42,9 +50,10 @@ export default function Dashboard() {
         setSeries(s)
         setAssetSummary(assets)
       })
+      .catch((e) => alive && setError(e.message))
       .finally(() => alive && setLoading(false))
     return () => { alive = false }
-  }, [f])
+  }, [filterValues])
 
   return (
     <div className="space-y-5">
@@ -61,14 +70,6 @@ export default function Dashboard() {
             <option value="">All states</option>
             {(meta?.states?.[f.country] || []).map((s) => <option key={s}>{s}</option>)}
           </select>
-          <div className="flex items-center gap-1 text-xs text-slate-400">
-            <span>Age</span>
-            <input type="number" className={selectCls + ' w-20'} placeholder="min" value={f.age_min ?? ''}
-              onChange={(e) => f.set({ age_min: e.target.value === '' ? null : +e.target.value })} />
-            <span>–</span>
-            <input type="number" className={selectCls + ' w-20'} placeholder="max" value={f.age_max ?? ''}
-              onChange={(e) => f.set({ age_max: e.target.value === '' ? null : +e.target.value })} />
-          </div>
           <select className={selectCls} value={f.risk_class} onChange={(e) => f.set({ risk_class: e.target.value })}>
             <option value="">All risk</option>
             {(meta?.risk_classes || ['Low', 'Medium', 'High']).map((r) => <option key={r}>{r}</option>)}
@@ -77,13 +78,44 @@ export default function Dashboard() {
             <option value="">All statuses</option>
             {(meta?.statuses || []).map((s) => <option key={s}>{s}</option>)}
           </select>
-          {activeFilters.length > 0 && (
+          <button
+            onClick={() => setAdvancedOpen((open) => !open)}
+            className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800"
+            aria-expanded={advancedOpen}
+          >
+            {advancedOpen ? 'Hide advanced' : 'Advanced filters'}
+          </button>
+          {activeFilters > 0 && (
             <button onClick={f.reset} className="ml-auto rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800">
-              Clear ({activeFilters.length})
+              Clear all ({activeFilters})
             </button>
           )}
         </div>
+        {advancedOpen && (
+          <div className="mt-4 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-2 xl:grid-cols-4">
+            <DateRange
+              label="Disbursement date"
+              from={f.from_date}
+              to={f.to_date}
+              onChange={(patch) => f.set(patch)}
+            />
+            <NumberRange label="Customer age" min={f.age_min} max={f.age_max}
+              onMin={(value) => f.set({ age_min: value })} onMax={(value) => f.set({ age_max: value })}
+              minBound={18} maxBound={100} />
+            <NumberRange label="Credit score" min={f.credit_score_min} max={f.credit_score_max}
+              onMin={(value) => f.set({ credit_score_min: value })} onMax={(value) => f.set({ credit_score_max: value })}
+              minBound={300} maxBound={850} />
+            <NumberRange label="Historical overdue days" min={f.overdue_days_min} max={f.overdue_days_max}
+              onMin={(value) => f.set({ overdue_days_min: value })} onMax={(value) => f.set({ overdue_days_max: value })}
+              minBound={0} maxBound={3650} />
+            <NumberRange label="Original loan amount ($)" min={f.loan_amount_min} max={f.loan_amount_max}
+              onMin={(value) => f.set({ loan_amount_min: value })} onMax={(value) => f.set({ loan_amount_max: value })}
+              minBound={0} maxBound={100000000} step={100} />
+          </div>
+        )}
       </div>
+
+      {error && <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-200">{error}</p>}
 
       {/* KPI tiles */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -228,4 +260,32 @@ function fmtShort(v) {
   if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M'
   if (n >= 1e3) return '$' + (n / 1e3).toFixed(0) + 'K'
   return '$' + n
+}
+function NumberRange({ label, min, max, onMin, onMax, minBound = 0, maxBound, step = 1 }) {
+  const inputCls = selectCls + ' w-full min-w-0'
+  const parse = (value) => value === '' ? null : Number(value)
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-1 text-xs text-slate-400">{label}</legend>
+      <div className="grid grid-cols-2 gap-2">
+        <input aria-label={`${label} minimum`} type="number" className={inputCls} placeholder="Min"
+          min={minBound} max={maxBound} step={step} value={min ?? ''} onChange={(e) => onMin(parse(e.target.value))} />
+        <input aria-label={`${label} maximum`} type="number" className={inputCls} placeholder="Max"
+          min={minBound} max={maxBound} step={step} value={max ?? ''} onChange={(e) => onMax(parse(e.target.value))} />
+      </div>
+    </fieldset>
+  )
+}
+function DateRange({ label, from, to, onChange }) {
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-1 text-xs text-slate-400">{label}</legend>
+      <div className="grid grid-cols-2 gap-2">
+        <input aria-label={`${label} from`} type="date" className={selectCls + ' w-full min-w-0'}
+          value={from || ''} onChange={(e) => onChange({ from_date: e.target.value })} />
+        <input aria-label={`${label} to`} type="date" className={selectCls + ' w-full min-w-0'}
+          value={to || ''} onChange={(e) => onChange({ to_date: e.target.value })} />
+      </div>
+    </fieldset>
+  )
 }
