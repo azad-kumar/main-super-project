@@ -150,11 +150,15 @@ def test_guardrails_decline_no_affordable_amount():
 def test_guardrails_manual_review_past_delinquency():
     form = {
         "credit_score": 700,
-        "max_overdue_days": 45,
+        "max_overdue_days": 54,
         "requested_amount": 20_000,
     }
     result = application_guardrails(0.05, form, 20_000)
     assert result["decision"] == "manual_review"
+    assert result["risk_class"] == "Medium"
+    assert result["reasons"] == [
+        "Maximum overdue history is 54 days (30-day manual-review threshold)."
+    ]
 
 
 def test_macro_band():

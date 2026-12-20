@@ -240,9 +240,15 @@ def application_guardrails(
     if credit_score < 550:
         reasons.append("Credit score is below 550.")
     if overdue_days >= 90:
-        reasons.append("Maximum overdue history is 90 days or more.")
+        reasons.append(
+            f"Maximum overdue history is {overdue_days} days "
+            "(90-day decline threshold)."
+        )
     elif overdue_days >= 30:
-        reasons.append("Maximum overdue history is 30 days or more.")
+        reasons.append(
+            f"Maximum overdue history is {overdue_days} days "
+            "(30-day manual-review threshold)."
+        )
 
     if recommended_amount <= 0:
         reasons.append("No affordable loan amount remains after the DTI check.")

@@ -194,6 +194,8 @@ export default function LoanEvaluation() {
   }
 
   const riskPct = result ? result.default_probability * 100 : 0
+  const riskPctLabel =
+    riskPct > 0 && riskPct < 1 ? riskPct.toFixed(2) : riskPct.toFixed(1)
 
   function softLTV(requestedAmount, monthlyIncome) {
     if (!monthlyIncome || monthlyIncome <= 0) return null
@@ -408,8 +410,8 @@ export default function LoanEvaluation() {
               </div>
               <div className="mt-4">
                 <div className="mb-1 flex justify-between text-xs text-slate-400">
-                  <span>Default probability</span>
-                  <span>{riskPct.toFixed(1)}%</span>
+                  <span>Model-estimated default probability</span>
+                  <span>{riskPctLabel}%</span>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-slate-800">
                   <div
@@ -444,6 +446,9 @@ export default function LoanEvaluation() {
               <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
                 <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Top local risk factors
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Model contributions only; decision guardrails are applied separately.
                 </p>
                 <div className="mt-3 space-y-2">
                   {result.local_shap.map((factor) => (
