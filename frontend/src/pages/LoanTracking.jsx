@@ -354,7 +354,6 @@ export default function LoanTracking() {
                 <th className="px-4 py-3">Original amount</th>
                 <th className="px-4 py-3">Overdue amount</th>
                 <th className="px-4 py-3">Outstanding</th>
-                <th className="px-4 py-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
@@ -375,15 +374,10 @@ export default function LoanTracking() {
                   <td className="px-4 py-3">{money(loan.amount)}</td>
                   <td className="px-4 py-3">{money(loan.overdue_amount)}</td>
                   <td className="px-4 py-3">{money(loan.outstanding_balance)}</td>
-                  <td className="px-4 py-3">
-                    <button className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium hover:bg-indigo-500" onClick={() => openLoan(loan.loan_id)}>
-                      Track
-                    </button>
-                  </td>
                 </tr>
               ))}
               {!items.length && (
-                <tr><td colSpan="10" className="px-4 py-8 text-center text-slate-500">{loading ? 'Loading loans…' : 'No accounts match these filters.'}</td></tr>
+                <tr><td colSpan="9" className="px-4 py-8 text-center text-slate-500">{loading ? 'Loading loans…' : 'No accounts match these filters.'}</td></tr>
               )}
             </tbody>
           </table>

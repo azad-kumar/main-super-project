@@ -2,9 +2,213 @@
 
 :root {
   color-scheme: dark;
+  --sca-canvas: #070d1a;
+  --sca-canvas-deep: #050914;
+  --sca-surface: #0e1728;
+  --sca-surface-raised: #121d30;
+  --sca-border: rgba(148, 163, 184, 0.14);
+  --sca-border-strong: rgba(148, 163, 184, 0.22);
+  --sca-primary: #7187ff;
+  --sca-primary-bright: #8da2ff;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  max-width: 100%;
+  overflow-x: hidden;
+  background: var(--sca-canvas-deep);
 }
 
 body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  background: #020617;
+  margin: 0;
+  min-width: 320px;
+  max-width: 100%;
+  min-height: 100vh;
+  overflow-x: hidden;
+  background:
+    radial-gradient(900px 420px at 82% -12%, rgba(79, 70, 229, 0.10), transparent 68%),
+    radial-gradient(700px 360px at 12% 20%, rgba(14, 165, 233, 0.035), transparent 72%),
+    linear-gradient(145deg, var(--sca-canvas) 0%, var(--sca-canvas-deep) 72%);
+  color: #e8edf7;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button,
+select,
+input[type="date"],
+input[type="number"] {
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--sca-primary-bright);
+  outline-offset: 2px;
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+::selection {
+  background: rgba(99, 102, 241, 0.38);
+  color: #fff;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: #080e1b;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid #080e1b;
+  border-radius: 999px;
+  background: #26344e;
+}
+
+.sca-header {
+  background: rgba(8, 14, 27, 0.88);
+  border-bottom-color: var(--sca-border);
+  box-shadow: 0 10px 34px rgba(2, 6, 23, 0.28);
+  backdrop-filter: blur(16px);
+}
+
+.sca-brand-mark {
+  background: linear-gradient(145deg, #6d83f7, #4f46e5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 7px 18px rgba(79, 70, 229, 0.24);
+}
+
+.sca-nav {
+  max-width: 100%;
+  scrollbar-width: none;
+}
+
+.sca-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.sca-nav-button {
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.sca-nav-button:hover {
+  border-color: var(--sca-border);
+  background: rgba(30, 41, 59, 0.72);
+  color: #eef2ff;
+}
+
+.sca-nav-button[aria-current="page"] {
+  border-color: rgba(129, 140, 248, 0.32);
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.96), rgba(79, 70, 229, 0.96));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 6px 16px rgba(79, 70, 229, 0.18);
+  color: #fff;
+}
+
+.sca-main {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding-bottom: 3rem;
+}
+
+.sca-main > * {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.sca-panel {
+  border-color: var(--sca-border);
+  background:
+    linear-gradient(145deg, rgba(17, 27, 46, 0.94), rgba(12, 21, 38, 0.88));
+  box-shadow:
+    0 14px 34px rgba(2, 6, 23, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.018);
+}
+
+.sca-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border-color: var(--sca-border);
+  background: rgba(8, 15, 29, 0.58);
+  box-shadow: 0 12px 28px rgba(2, 6, 23, 0.12);
+}
+
+.sca-table-wrap table {
+  max-width: none;
+}
+
+.sca-privacy-mask {
+  display: inline-block;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  letter-spacing: 0.16em;
+  color: #bac5da;
+  user-select: none;
+}
+
+.sca-page-title {
+  letter-spacing: -0.02em;
+}
+
+@media (max-width: 640px) {
+  .sca-header-inner {
+    align-items: flex-start;
+  }
+
+  .sca-nav {
+    width: 100%;
+    max-width: calc(100vw - 2rem);
+    padding: 2px;
+    border: 1px solid rgba(148, 163, 184, 0.10);
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.48);
+    scroll-snap-type: x proximity;
+    overflow-x: auto;
+  }
+
+  .sca-nav-button {
+    scroll-snap-align: start;
+  }
+
+  .sca-main {
+    padding-inline: 0.75rem;
+  }
 }
